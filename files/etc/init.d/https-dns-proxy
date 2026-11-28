@@ -54,6 +54,7 @@ force_dns=
 force_dns_port=
 notrack_dns=
 notrack_ports=
+active_doh_servers=
 force_dns_src_interface=
 procd_trigger_wan6=
 global_listen_addr=
@@ -410,6 +411,7 @@ start_service() {
 	local force_dns="$force_dns"
 	local port=5053
 
+	active_doh_servers=
 	[ "$param" = 'on_boot' ] && hdp_boot_flag='true' && return 0
 
 	output "Starting $serviceName instances ${param:+${param} }"
@@ -417,6 +419,7 @@ start_service() {
 	dhcp_backup 'create'
 	config_load "$packageName"
 	config_foreach start_instance "$packageName" "$param"
+	dnsmasq_prune_servers
 	output "\\n"
 	if uci_changes 'dhcp'; then
 		output "Updating dnsmasq config "
@@ -550,6 +553,10 @@ dnsmasq_doh_server() {
 			esac
 			uci_add_list_if_new 'dhcp' "$cfg" 'server' "${address}#${port}"
 			uci_add_list_if_new 'dhcp' "$cfg" 'doh_server' "${address}#${port}"
+			case " $active_doh_servers " in
+				*" ${address}#${port} "*) ;;
+				*) active_doh_servers="${active_doh_servers:+$active_doh_servers }${address}#${port}";;
+			esac
 		;;
 		remove)
 			for i in $(uci_get 'dhcp' "$cfg" 'doh_server'); do
@@ -562,6 +569,35 @@ dnsmasq_doh_server() {
 			done
 		;;
 	esac
+}
+
+dnsmasq_doh_server_prune() {
+	local cfg="$1" i j found
+	[ "$(uci_get 'dhcp' "$cfg")" = "dnsmasq" ] || return 1
+	for i in $(uci_get 'dhcp' "$cfg" 'doh_server'); do
+		case "$i" in *'#'*) ;; *) continue;; esac
+		found=
+		for j in $active_doh_servers; do
+			[ "$i" = "$j" ] && { found=1; break; }
+		done
+		[ -n "$found" ] && continue
+		uci_remove_list 'dhcp' "$cfg" 'server' "$i"
+		uci_remove_list 'dhcp' "$cfg" 'doh_server' "$i"
+	done
+	return 0
+}
+
+dnsmasq_prune_servers() {
+	local i
+	dnsmasq_config_update_enabled || return 0
+	config_load 'dhcp'
+	if [ "$dnsmasq_config_update" = '*' ]; then
+		config_foreach dnsmasq_doh_server_prune 'dnsmasq'
+	else
+		for i in $dnsmasq_config_update; do
+			dnsmasq_doh_server_prune "@dnsmasq[$i]" || dnsmasq_doh_server_prune "$i"
+		done
+	fi
 }
 
 dhcp_backup() {
