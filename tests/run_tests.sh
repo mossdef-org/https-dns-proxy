@@ -416,6 +416,57 @@ uci_set "dhcp" "badcfg" ".type" "other"
 dnsmasq_doh_server "badcfg" "add" "127.0.0.1" "5053"
 assert_rc "doh_server rejects non-dnsmasq section" 1 $?
 
+printf "\n##\n## 03b: stale DoH server pruning\n##\n\n"
+
+rm -f "$__uci_store"/*
+__cfg_package="dhcp"
+uci_set "dhcp" "cfg01" ".type" "dnsmasq"
+uci_set "dhcp" "cfg01" "server" "8.8.8.8 /mask.icloud.com/ 127.0.0.1#5053 127.0.0.1#5054 127.0.0.1#5055"
+uci_set "dhcp" "cfg01" "doh_server" "/mask.icloud.com/ 127.0.0.1#5053 127.0.0.1#5055"
+dnsmasq_config_update="*"
+active_doh_servers="127.0.0.1#5053"
+
+dnsmasq_prune_servers
+
+val="$(uci_get "dhcp" "cfg01" "server")"
+assert_eq "prune: stale tracked listener removed from server" "8.8.8.8 /mask.icloud.com/ 127.0.0.1#5053 127.0.0.1#5054" "$val"
+val="$(uci_get "dhcp" "cfg01" "doh_server")"
+assert_eq "prune: stale tracked listener removed from doh_server" "/mask.icloud.com/ 127.0.0.1#5053" "$val"
+
+rm -f "$__uci_store"/*
+uci_set "dhcp" "cfg01" ".type" "dnsmasq"
+uci_set "dhcp" "cfg01" "server" "127.0.0.1#5053 127.0.0.1#5054"
+uci_set "dhcp" "cfg01" "doh_server" "127.0.0.1#5053 127.0.0.1#5054"
+uci_set "dhcp" "cfg02" ".type" "dnsmasq"
+uci_set "dhcp" "cfg02" "server" "127.0.0.1#5055"
+uci_set "dhcp" "cfg02" "doh_server" "127.0.0.1#5055"
+dnsmasq_config_update="cfg01"
+active_doh_servers="127.0.0.1#5053"
+
+dnsmasq_prune_servers
+
+val="$(uci_get "dhcp" "cfg01" "server")"
+assert_eq "prune: selected named dnsmasq instance is reconciled" "127.0.0.1#5053" "$val"
+val="$(uci_get "dhcp" "cfg02" "server")"
+assert_eq "prune: unselected dnsmasq instance is untouched" "127.0.0.1#5055" "$val"
+
+uci_set "dhcp" "cfg01" "server" "127.0.0.1#5053 127.0.0.1#5054"
+uci_set "dhcp" "cfg01" "doh_server" "127.0.0.1#5053 127.0.0.1#5054"
+dnsmasq_config_update="-"
+dnsmasq_prune_servers
+val="$(uci_get "dhcp" "cfg01" "server")"
+assert_eq "prune: opt-out leaves dnsmasq untouched" "127.0.0.1#5053 127.0.0.1#5054" "$val"
+
+rm -f "$__uci_store"/*
+uci_set "dhcp" "cfg01" ".type" "dnsmasq"
+uci_set "dhcp" "cfg01" "server" "8.8.8.8 127.0.0.1#5053"
+uci_set "dhcp" "cfg01" "doh_server" "127.0.0.1#5053"
+dnsmasq_config_update="*"
+active_doh_servers=""
+dnsmasq_prune_servers
+val="$(uci_get "dhcp" "cfg01" "server")"
+assert_eq "prune: no active instances removes only tracked listeners" "8.8.8.8" "$val"
+
 printf "\n##\n## 04: dhcp_backup create/restore\n##\n\n"
 
 # Reset state
