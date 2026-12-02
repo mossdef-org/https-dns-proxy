@@ -1,95 +1,163 @@
 #!/bin/sh /etc/rc.common
-# Copyright 2019-2026 Stan Grishin (stangri@melmac.ca)
-# shellcheck disable=SC1091,SC3043,SC3060
-
-# shellcheck disable=SC2034
+# Copyright 2019-2023 Stan Grishin (stangri@melmac.ca)
 START=20
-# shellcheck disable=SC2034
 STOP=15
-# shellcheck disable=SC2034
 USE_PROCD=1
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - #
+#
+# debugging features for https-dns-proxy (HDP)
+#
+#PROC_CFG_V= # variable to enable 'echo' error messages from 'processConfig()'
+#
+# to enable tracing from this script to syslog facility 'user.7' issue
+#  'uci set https-dns-proxy.config.verbosity=3' from a console session
+# to stop tracing from HDP instances issue for each (replace '#' with 1,2,...)
+#  'uci set https-dns-proxy.@[#].verbosity=0' from a console session
+# to extract the trace issue
+# 'logread -z1' from a console session
+#
+# configuration errors are appended to the PROCD instance in UBUS
+#  N.B. - error(s) prevent activation of the HDP instance
+# to displays configuration errors issue
+#  'service https-dns-proxy errors' from a console session
+#
+# the HDP executable uses significant memory and added to the latency of
+#  'cURL' calls to DoH servers, places demands on router resources. A feature to
+#  distribute DoH requests to other APs in the local network has been added to
+#  HDP - load-balancing.
+#  Adding the UCI 'list' item 'lb-server' with the IPV[4 | 6] address (link-local
+#  for IPV6), path (only IPV6) and port of the peer enables 'load-balancing' -
+#
+#  # 'load-balancing' HDP process(es) on a remote OWRT system
+#  # that are appended to the local DNSMASQ as 'upstream' DNSes
+#  # both IPV4 and IPV6 addresses are supported
+#  # list	lb_server	'fe80::e80:63ff:fee7:192e%br-lan#5053'
+#  # list	lb_server	'fe80::e80:63ff:fee7:192e%br-lan#5054'
+#
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - #
 
-if type extra_command 1>/dev/null 2>&1; then
+if type extra_command &>/dev/null; then
+	extra_command "errors" "Display error(s) preventing initialisation"
 	extra_command 'version' 'Show version information'
-	extra_command 'reset' 'Reset connections (send SIGUSR1) on network change'
 else
-# shellcheck disable=SC2034
-	EXTRA_COMMANDS='version reset'
+	EXTRA_COMMANDS='version'
 fi
 
-readonly PKG_VERSION='dev-test'
+readonly PKG_VERSION='2025.12.29-r1'
 readonly packageName='https-dns-proxy'
 readonly serviceName="$packageName $PKG_VERSION"
 readonly _OK_='\033[0;32m\xe2\x9c\x93\033[0m'
 readonly _FAIL_='\033[0;31m\xe2\x9c\x97\033[0m'
 readonly PROG=/usr/sbin/https-dns-proxy
-readonly BOOTSTRAP_CF='1.1.1.1,1.0.0.1,2606:4700:4700::1111,2606:4700:4700::1001'
-readonly BOOTSTRAP_GOOGLE='8.8.8.8,8.8.4.4,2001:4860:4860::8888,2001:4860:4860::8844'
-readonly DEFAULT_BOOTSTRAP="${BOOTSTRAP_CF},${BOOTSTRAP_GOOGLE}"
-# Cloudflare/Google servers by family, used as bootstrap fallback when a forced
-# IP family has no compatible server in the instance's configured bootstrap_dns.
-readonly DEFAULT_BOOTSTRAP4='1.1.1.1,1.0.0.1,8.8.8.8,8.8.4.4'
-readonly DEFAULT_BOOTSTRAP6='2606:4700:4700::1111,2606:4700:4700::1001,2001:4860:4860::8888,2001:4860:4860::8844'
-readonly canaryDomainsMozilla='use-application-dns.net'
-readonly canaryDomainsiCloud='mask.icloud.com mask-h2.icloud.com'
-readonly NOTRACK_NFT_FILE='/usr/share/nftables.d/ruleset-post/20-https-dns-proxy-notrack.nft'
 
-# Silence "Command failed: Not found" for redundant procd service delete calls
-__UBUS_BIN="$(command -v ubus || echo /bin/ubus)"
-ubus() {
-	if [ "$1" = "call" ] && [ "$2" = "service" ] && [ "$3" = "delete" ]; then
-		"$__UBUS_BIN" "$@" >/dev/null 2>&1 || true
-	else
-		"$__UBUS_BIN" "$@"
-	fi
-}
+#
+# this variable is the 'reference' JSON. It delineates script processing 'directives' from
+#  runtime global 'values' (which are both found in the UCI configuration section 'config')
+#
 
-hdp_boot_flag=
+ readonly configJSON='{
+	"https_dns_proxy": {
+		"directives": {
+			"canary_domains_icloud": true,
+			"canaryDomainsiCloud": [
+				"mask.icloud.com",
+				"mask-h2.icloud.com"
+			],
+			"canary_domains_mozilla": true,
+			"canaryDomainsMozilla": [
+				"use-application-dns.net"
+			],
+			"dnsmasq_config_update": "*",
+			"force_dns": true,
+			"force_dns_port": [
+				53,
+				853
+			],
+			"force_dns_src_interface": "lan",
+			"heartbeat_domain": "heartbeat.melmac.ca",
+			"heartbeat_sleep_timeout": 10,
+			"heartbeat_wait_timeout": 30,
+			"lb_server": [
+				null
+			],
+			"listen_addr": "127.0.0.1",
+			"listen_port": 5053,
+			"procd_trigger_wan6": false
+		},
+		"global": {
+			"values": {
+				"bootstrap_dns": [
+					"1.1.1.1",
+					"1.0.0.1",
+					"2606:4700:4700::1111",
+					"2606:4700:4700::1001",
+					"8.8.8.8",
+					"8.8.4.4",
+					"2001:4860:4860::8888",
+					"2001:4860:4860::8844"
+				],
+				"group": "nogroup",
+				"user": "nobody",
+				"verbosity": 4
+			},
+			"options": {
+				"bootstrap_dns": "b",
+				"ca_certs_file": "C",
+				"conn_loss_time": "L",
+				"force_ip_family": 4,
+				"force_ipv6_resolvers": 4,
+				"force_http1": "x",
+				"force_http3": "q",
+				"group": "g",
+				"listen_addr": "a",
+				"logfile": "l",
+				"log_limit": "F",
+				"max_idle_time": "m",
+				"polling_interval": "i",
+				"proxy_server": "t",
+				"source_addr": "S",
+				"statistic_interval": "s",
+				"tcp_client_limit": "T",
+				"user": "u",
+				"verbosity": "v"
+			}
+		},
+		"local": {
+			"values": {},
+			"options": {
+				"dscp_codepoint": "c",
+				"listen_port": "p",
+				"resolver_url": "r"
+			},
+			"required": {
+				"resolver_url": null
+			}
+		}
+	}
+}'
 
-# package global config variables
-canary_domains_icloud=
-canary_domains_mozilla=
-dnsmasq_config_update=
-force_dns=
-force_dns_port=
-notrack_dns=
-notrack_ports=
-force_dns_src_interface=
-procd_trigger_wan6=
-global_listen_addr=
-global_tcp_client_limit=
-global_polling_interval=
-global_proxy_server=
-global_force_http1=
-global_force_http3=
-global_force_ip_family=
-global_max_idle_time=
-global_conn_loss_time=
-global_ca_certs_file=
-global_user=
-global_group=
-global_verbosity=
-global_logfile=
-global_statistic_interval=
-global_log_limit=
+_TRACE=
+PROC_CFG_V=
 
-dnsmasq_restart() { /etc/init.d/dnsmasq restart >/dev/null 2>&1; }
-# Whether the package is allowed to modify /etc/config/dhcp at all. An empty
-# value or '-' opts out completely: no backup on start, no restore on stop.
-dnsmasq_config_update_enabled() {
-	case "$dnsmasq_config_update" in
-		''|'-') return 1;;
-	esac
-	return 0
-}
-is_alnum() { case "$1" in (*[![:alnum:]_\ @]*|"") return 1;; esac; }
+	. /usr/share/libubox/jshn.sh
+	json_load $(ubus -S call uci get "{\"config\": \"$packageName\", \"section\": \"config\", \"option\": \"verbosity\"}")
+	json_get_var global_verbosity "value"
+
+#dnsmasq_restart() { /etc/init.d/dnsmasq restart &>/dev/null; }
+#is_alnum() { case "$1" in (*[![:alnum:]_\ @]*|"") return 1;; esac; }
+#is_fw4_restart_needed() { [ "$(uci_get "$packageName" 'config' 'force_dns' '1')" = '1' ]; }
 is_mac_address() { expr "$1" : '[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]$' >/dev/null; }
-is_integer() { case "$1" in ''|*[!0-9]*) return 1;; esac; [ "$1" -ge 1 ] && [ "$1" -le 65535 ] || return 1; return 0; }
-is_ipv4() { expr "$1" : '[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$' >/dev/null; }
+# is_integer() { case "$1" in ''|*[!0-9]*) return 1;; esac; [ "$1" -ge 1 ] && [ "$1" -le 65535 ] || return 1; return 0; }
+# is_ipv4() { expr "$1" : '[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$' >/dev/null; }
+is_ipv4() {
+	local _rx='([1-9]?[0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])'
+	[[ $1 =~ ^$_rx\.$_rx\.$_rx\.$_rx$ ]]
+}
 is_ipv6() { ! is_mac_address "$1" && str_contains "$1" ":"; }
 is_port_listening() {
 	local hex
-	is_integer "$1" || return 1
+#	is_integer "$1" || return 1
+	[[ $1 =~ [[:digit:]*] && $1 -gt 0 && $1 -lt 65536 ]] || return 1
 	hex="$(printf '%04X' "$1")"
 	# TCP: state 0A == LISTEN
 	if awk -v h="$hex" 'NR>1{split($2,a,":"); if (toupper(a[2])==h && $4=="0A") {found=1}} END{exit found?0:1}' /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
@@ -101,18 +169,20 @@ is_port_listening() {
 	fi
 	return 1
 }
-is_resolver_working() { 
+is_resolver_working() {
 	local heartbeat_domain heartbeat_sleep_timeout heartbeat_wait_timeout
 	config_load "$packageName"
-	config_get heartbeat_domain        'config' 'heartbeat_domain'        'heartbeat.mossdef.org'
+	config_get heartbeat_domain        'config' 'heartbeat_domain'        'heartbeat.melmac.ca'
 	config_get heartbeat_sleep_timeout 'config' 'heartbeat_sleep_timeout' '10'
 	config_get heartbeat_wait_timeout  'config' 'heartbeat_wait_timeout'  '30'
 	[ "$heartbeat_domain" = '-' ] && return 0
-	is_integer "$heartbeat_sleep_timeout" && sleep "$heartbeat_sleep_timeout"
-	resolveip -t "$heartbeat_wait_timeout" "$heartbeat_domain" >/dev/null 2>&1
+#	is_integer "$heartbeat_sleep_timeout" && sleep "$heartbeat_sleep_timeout"
+	[[ $heartbeat_sleep_timeout =~ [[:digit:]*] ]] && sleep $heartbeat_sleep_timeout
+	resolveip -t "$heartbeat_wait_timeout" "$heartbeat_domain" &>/dev/null
 }
 output() {
-	[ -z "$verbosity" ] && verbosity="$(uci_get "$packageName" 'config' 'verbosity' '1')"
+#	[ -z "$verbosity" ] && verbosity="$(uci_get "$packageName" 'config' 'verbosity' '1')"
+	[ -z "$verbosity" ] && verbosity="$(uci get $packageName.config.verbosity)"
 	[ "$#" -ne '1' ] && {
 		case "$1" in [0-9]) [ $((verbosity & $1)) -gt 0 ] && shift || return 0;; esac }
 	local msg="$*" queue="/dev/shm/$packageName-output"
@@ -120,498 +190,787 @@ output() {
 	[ "$msg" != "${msg//\\n}" ] && {
 		[ -s "$queue" ] && msg="$(cat "$queue")${msg}" && rm -f "$queue"
 		msg="$(printf "%b" "$msg" | sed 's/\x1b\[[0-9;]*m//g')"
-		logger -t "$packageName [$$]" "$(printf "%b" "$msg")"
+		logger -t "$packageName [$$]" -p "user.6" "$(printf "%b" "$msg")"
 	} || printf "%b" "$msg" >> "$queue"
 }
 output_ok() { output "$_OK_"; }
 output_okn() { output "${_OK_}\\n"; }
 output_fail() { output "$_FAIL_"; }
 output_failn() { output "${_FAIL_}\\n"; }
-str_contains() { [ "${1//${2}}" != "$1" ]; }
+str_contains() { [ "${1//$2}" != "$1" ]; }
 str_contains_word() { echo "$1" | grep -qw "$2"; }
-uci_add_list_if_new() {
-	local PACKAGE="$1"
-	local CONFIG="$2"
-	local OPTION="$3"
-	local VALUE="$4"
-	local i
-	[ -n "$PACKAGE" ] && [ -n "$CONFIG" ] && [ -n "$OPTION" ] && [ -n "$VALUE" ] || return 1
-	for i in $(uci_get "$PACKAGE" "$CONFIG" "$OPTION"); do
-		[ "$i" = "$VALUE" ] && return 0
-	done
-	uci_add_list "$PACKAGE" "$CONFIG" "$OPTION" "$VALUE"
-}
-uci_changes() {
-	local PACKAGE="$1"
-	local CONFIG="$2"
-	local OPTION="$3"
-	[ -s "${UCI_CONFIG_DIR:-/etc/config/}${PACKAGE}" ] && \
-	[ -n "$(/sbin/uci ${UCI_CONFIG_DIR:+-c ${UCI_CONFIG_DIR}} changes "$PACKAGE${CONFIG:+.${CONFIG}}${OPTION:+.${OPTION}}")" ]
-}
-notrack_nft() {
-	command -v nft >/dev/null 2>&1 || return 0
-	case "$1" in
-		update)
-			local port_set="$2"
-			local new_content existing_content
-			if [ -z "$port_set" ]; then
-				notrack_nft remove
-				return
-			fi
-			new_content="$(cat <<-EOF
-				add table inet https_dns_proxy_notrack
-				flush table inet https_dns_proxy_notrack
-				add chain inet https_dns_proxy_notrack raw_output { type filter hook output priority raw; policy accept; }
-				add rule inet https_dns_proxy_notrack raw_output meta l4proto { tcp, udp } th dport { ${port_set} } ip daddr 127.0.0.0/8 notrack
-				add rule inet https_dns_proxy_notrack raw_output meta l4proto { tcp, udp } th sport { ${port_set} } ip saddr 127.0.0.0/8 notrack
-			EOF
-			)"
-			existing_content="$(cat "$NOTRACK_NFT_FILE" 2>/dev/null)"
-			if [ "$new_content" != "$existing_content" ]; then
-				if ! mkdir -p "${NOTRACK_NFT_FILE%/*}"; then
-					logger -t "$packageName" "Failed to create ${NOTRACK_NFT_FILE%/*}; skipping notrack rules"
-					return 1
-				fi
-				if ! echo "$new_content" > "$NOTRACK_NFT_FILE"; then
-					logger -t "$packageName" "Failed to write $NOTRACK_NFT_FILE; skipping notrack rules"
-					return 1
-				fi
-			fi
-			[ -s "$NOTRACK_NFT_FILE" ] && nft -c -f "$NOTRACK_NFT_FILE"
-		;;
-		remove)
-			rm -f "$NOTRACK_NFT_FILE"
-			nft delete table inet https_dns_proxy_notrack >/dev/null 2>&1
-			! nft list table inet https_dns_proxy_notrack >/dev/null 2>&1 && [ ! -s "$NOTRACK_NFT_FILE" ]
-		;;
-	esac
-}
-
+#uci_changes() {
+#	local PACKAGE="$1"
+#	local CONFIG="$2"
+#	local OPTION="$3"
+#	[ -s "${UCI_CONFIG_DIR:-/etc/config/}${PACKAGE}" ] && \
+#	[ -n "$(/sbin/uci ${UCI_CONFIG_DIR:+-c $UCI_CONFIG_DIR} changes "$PACKAGE${CONFIG:+.$CONFIG}${OPTION:+.$OPTION}")" ]
+#}
 version() { echo "$PKG_VERSION"; }
-
-xappend() { PROG_param="$PROG_param $1"; }
-
-append_bool() {
-	local section="$1"
-	local option="$2"
-	local value="$3"
-	local default="${4:-0}"
-	local _loctmp
-	config_get_bool _loctmp "$section" "$option" "$default"
-	[ "$_loctmp" -ne 0 ] && xappend "$value"
+errors() { # extract the 'error' array (of strings) from the ubus instance(s)
+	local _a _curNS _errorMsg _i _k
+	. /usr/share/libubox/jshn.sh
+	json_set_namespace "tmpPrfx" _curNS
+	json_load "$(ubus -S call service list '{"name": "$packageName", "verbose": true}')"
+	json_get_keys _k # only interested in the first 'key' ('service')
+	json_select $_k
+	json_get_keys _k # only interested in the first 'key' ('instances')
+	json_select $_k
+	json_get_keys _k # https-dns-proxy 'instances'
+	for _i in $_k
+		do
+		json_select $_i # process an 'instance'
+		json_get_values _a "errors"
+		$IFS=\u000b
+		for _errorMsg in _a
+			do
+			output_fail
+			output " ${_errorMsg/%"\u000b"} \n" # remove the message(s) 'separator' (VT)
+			done
+# remove the instance from UBUS
+		ubus -S call service delete "{\"name\": \"$packageName\", \"instance\": \"$_i\"}"
+		json_select .. # return to the enclosing object
+		done
+	json_cleanup
+	json_set_namespace $_curNS
 }
+# - - - - - - - - - #
 
-append_parm() {
-	local section="$1"
-	local option="$2"
-	local switch="$3"
-	local default="$4"
-	local skip_value="$5"
-	local _loctmp
-	config_get _loctmp "$section" "$option" "$default"
-	[ -n "$_loctmp" ] && [ "$_loctmp" != "$skip_value" ] && xappend "$switch $_loctmp"
-}
+errMsg_pop() { # arg value is the name of a target variable
 
-append_cnt() {
-	local section="$1"
-	local option="$2"
-	local switch="$3"
-	local default="${4:-0}"
-	local _loctmp i
-	config_get _loctmp "$section" "$option" "$default"
-# shellcheck disable=SC2086,SC2154
-	for i in $(seq 1 $_loctmp); do
-		xappend '-v'
-	done
-}
+_debug 3 "Entered errMsg_pop($1)."
 
-append_boot() {
-	local section="$1"
-	local option="$2"
-	local switch="$3"
-	local default="$4"
-	local _old_ifs="$IFS"
-	local _loctmp _newtmp i
-	config_get _loctmp "$section" "$option" "$default"
-	[ -z "$_loctmp" ] && return 0
-	IFS=" ,"
-	for i in $_loctmp; do
-		case "$force_ip_family" in
-			ipv4) is_ipv4 "$i" || continue;;
-			ipv6) is_ipv6 "$i" || continue;;
-		esac
-		[ -z "$_newtmp" ] && _newtmp="$i" || _newtmp="${_newtmp},${i}"
-	done
-	IFS="$_old_ifs"
-	# A forced family with no compatible bootstrap server configured would leave the
-	# proxy unable to resolve the resolver host; fall back to the Cloudflare/Google
-	# servers of the forced family so bootstrap still works.
-	if [ -z "$_newtmp" ]; then
-		case "$force_ip_family" in
-			ipv4) _newtmp="$DEFAULT_BOOTSTRAP4";;
-			ipv6) _newtmp="$DEFAULT_BOOTSTRAP6";;
-		esac
-	fi
-	[ -n "$_newtmp" ] && xappend "$switch $_newtmp"
-	[ "$force_ip_family" = 'ipv4' ] && xappend '-4'
-}
+	[ -n "${_errMsgIndex+set}" ] && { # test if _errMsgIndex is set
+#		eval echo \$_errMsg_$_errMsgIndex # return a message (LIFO / FILO )
+		eval ${1}=\$_errMsg_$_errMsgIndex # return a message (LIFO / FILO)
 
-boot() {
-	rc_procd start_service 'on_boot' && service_started 'on_boot'
+_debug 3 "Unsetting _errMsg_$_errMsgIndex."
+
+		unset _errMsg_${_errMsgIndex}
+		[ $_errMsgIndex -gt 0 ] && {
+
+_debug 3 "Decrementing _errMsgIndex $_errMsgIndex."
+
+			let _errMsgIndex--
+			} || {
+
+_debug 3 "Unsetting _errMsgIndex $_errMsgIndex."
+
+			unset _errMsgIndex
+			}
+		} ||
+	eval ${1}=""
 }
+# - - - - - - - - - #
+
+errMsg_push() {
+
+_debug 3 "Entered errMsg_push($1)."
+
+	[ -z $_errMsgIndex ] && {
+# initalise global variable _errMsgIndex (alternative method of assignment ;)
+		: ${_errMsgIndex:=0}
+
+_debug 3 "Initialising _errMsg_$_errMsgIndex."
+
+# create an empty 'message' variable at the global scope
+		eval _errMsg_${_errMsgIndex}=""
+		}
+	let _errMsgIndex++
+
+_debug 3 "Creating _errMsg_$_errMsgIndex."
+
+# create a 'message' variable at the global scope
+	eval _errMsg_${_errMsgIndex}="'$1'"
+}
+# - - - - - - - - - #
+
+_debug() {
+	[ ${_TRACE+set} ] && [ $global_verbosity -ge $1 ] || return
+	[ $LOAD_STATE ] &&
+		logger -t "$packageName [$$]" -p "user.7" "$2" ||
+		echo "$2" 1>&2
+}
+# - - - - - - - - - #
 
 load_package_config() {
-	local param="$1"
-	config_load "$packageName"
-	config_load "$packageName"
-	config_get_bool canary_domains_icloud  'config' 'canary_domains_icloud' '1'
-	config_get_bool canary_domains_mozilla 'config' 'canary_domains_mozilla' '1'
-	config_get_bool force_dns              'config' 'force_dns' '1'
-	config_get_bool notrack_dns            'config' 'notrack_dns' '1'
-	config_get_bool procd_trigger_wan6     'config' 'procd_trigger_wan6' '0'
-	config_get_bool global_force_http1     'config' 'force_http1' '0'
-	config_get_bool global_force_http3     'config' 'force_http3' '0'
-	config_get global_force_ip_family      'config' 'force_ip_family' 'auto'
-	config_get dnsmasq_config_update       'config' 'dnsmasq_config_update' '*'
-	config_get force_dns_port              'config' 'force_dns_port' '53 853'
-	config_get force_dns_src_interface     'config' 'force_dns_src_interface' 'lan'
-	config_get global_listen_addr          'config' 'listen_addr' '127.0.0.1'
-	config_get global_tcp_client_limit     'config' 'tcp_client_limit' '20'
-	config_get global_polling_interval     'config' 'polling_interval' '120'
-	config_get global_proxy_server         'config' 'proxy_server'
-	config_get global_max_idle_time        'config' 'max_idle_time' '118'
-	config_get global_conn_loss_time       'config' 'conn_loss_time' '15'
-	config_get global_ca_certs_file        'config' 'ca_certs_file'
-	config_get global_user                 'config' 'user' 'nobody'
-	config_get global_group                'config' 'group' 'nogroup'
-	config_get global_verbosity            'config' 'verbosity' '0'
-	config_get global_logfile              'config' 'logfile'
-	config_get global_statistic_interval   'config' 'statistic_interval' '0'
-	config_get global_log_limit            'config' 'log_limit' '0'
-	config_get global_source_addr          'config' 'source_addr'
-	[ "$canary_domains_icloud" = '1' ]  && canaryDomains="${canaryDomains:+${canaryDomains} }${canaryDomainsiCloud}"
-	[ "$canary_domains_mozilla" = '1' ] && canaryDomains="${canaryDomains:+${canaryDomains} }${canaryDomainsMozilla}"
-	[ "$force_dns" = '1' ]              || unset force_dns
-	[ "$notrack_dns" = '1' ]            || unset notrack_dns
-	[ "$procd_trigger_wan6" = '1' ]     || unset procd_trigger_wan6
+
+	. /usr/libexec/UCI2JSON/UCI2JSON_lib_26.15.sh
+	local param="$1" _containedObjects _curNS _e _globalValuesJSON _i _k _localValuesJSON _v
+	local _configJSON_NS="configJSON" _configUCI_NS="configUCI" _directives_NS="directives"
+	json_set_namespace "" # restore 'default' NS
+	json_set_namespace $_configUCI_NS _curNS
+	json_load "$(ubus -S call uci get "{\"config\": \"$packageName\", \"section\": \"config\"}")"
+	json_get_keys _containedObjects
+	json_select $_containedObjects # always 'values: {}'
+	json_set_namespace $_configJSON_NS
+	json_load "$configJSON" # complete definition of operational and directive UCI items
+	json_get_keys _containedObjects
+	json_select $_containedObjects # 'https-dns-proxy: {}'
+	json_get_keys _containedObjects # 'objects' (to be converted to NSes) are 'directives', 'global_{}' and 'local_{}'
+# NS name(s) of parent {} is prefixed to all child {}(s) (e.g., 'global_options')
+	de_re_composeJSON "${_containedObjects# *}"
+	json_set_namespace $_configJSON_NS # initial loading of JSON text
+	json_cleanup
+	json_set_namespace "global" # initial loading of JSON text
+	json_cleanup
+	json_set_namespace "local" # initial loading of JSON text
+	json_cleanup
+	unset JSON_SIBLING
+	match_merge_JSON $_configUCI_NS $_directives_NS "_unMatched"
+	unset _arrays_directives _fields_directives
+	json_set_namespace $_configUCI_NS # initial loading of UCI detail
+#
+# HTTPS-DNS-PROXY mixes directives and global defaults in its UCI configuration :(
+#
+# build a JSON string with the remaining keys in '_unMatched' ('_kConfigUCI')
+#  to process against the 'global_values' NS
+#
+	[ "$_unMatched" ] && {
+		build_unmatched "$_unMatched" $JSON_PREFIX
+		JSON_SIBLING="options"
+		match_merge_JSON "unMatched" "global_values"
+		unset JSON_SIBLING _unMatched
+		}
+	json_set_namespace $_configUCI_NS
+	json_cleanup
+	json_set_namespace "unMatched"
+	json_cleanup
+	unset _arrays_global_values _fields_global_values
+	json_set_namespace "global_values"
+	_globalValuesJSON=$(json_dump)
+	json_set_namespace "instanceUCI"
+	json_load "$(ubus -S call uci get "{\"config\": \"$packageName\", \"type\": \"$packageName\"}")"
+	json_get_keys _containedObjects
+	json_select $_containedObjects # always 'values'
+	json_get_keys _containedObjects
+	for _i in ${_containedObjects# }
+		do
+		json_select $_i # UCI section defines an (local) instance
+# test if any UCI settings are required and present in the instance {}
+		json_set_namespace "local_required" _curNS
+		json_select "required"
+		json_get_keys _k
+		json_select ".."
+		json_set_namespace $_curNS
+		for _e in ${_k# }
+			do
+			json_get_var _v $_e
+			[ $? ] ||
+#				errMsg_push "Required UCI item: $_e not found in local instance: $_i."
+				:
+			done
+		match_merge_JSON "instanceUCI" "global_values" "_unMatched"
+		json_set_namespace $_curNS
+#
+# build a JSON string with the remaining keys in '_unMatched' ('_kConfigUCI')
+#  to process against the 'global_values' NS
+#
+		[ "$_unMatched" ] && {
+			build_unmatched "$_unMatched" "instanceUCI"
+			JSON_SIBLING="options"
+			match_merge_JSON "unMatched" "global_values"
+			unset JSON_SIBLING _unMatched
+			json_set_namespace "unMatched"
+			json_cleanup
+			}
+		unset _arrays_global_values _fields_global_values
+		json_set_namespace "global_values"
+		_localValuesJSON=$(json_dump) # persist the updated {}
+		json_load "$_globalValuesJSON" # restore modified {}
+		json_set_namespace ${_i}JSON
+		json_load "$_localValuesJSON" # restore updated {} into a unique NS
+		json_set_namespace "instanceUCI"
+		json_select ".."
+		done
+	unset _globalValuesJSON _localValuesJSON
+	json_set_namespace "instanceUCI"
+	json_cleanup
+	json_set_namespace "global_values"
+	json_cleanup
+	json_set_namespace "local_required"
+	json_cleanup
+	json_set_namespace "local_values"
+	json_cleanup
+	JSON_FORCE= # merge all missing options
+	json_set_namespace "local_options"
+	json_select "options" # set {} pointer variable
+	json_set_namespace "global_options"
+	json_select # set {} pointer to parent
+	json_select "options" # set {} pointer variable
+	match_merge_JSON "local_options" "global_options"
+	unset JSON_FORCE
+	json_set_namespace "local_options"
+	json_cleanup
+	json_set_namespace "global_options"
+	_globalOptionsJSON=$(json_dump)
+	json_cleanup
+	json_set_namespace "optionsJSON"
+	json_load "$_globalOptionsJSON" # restore updated {} into a unique NS
+	json_select "options" # set {} pointer
+	unset _globalOptionsJSON
 }
+# - - - - - - - - - - - - #
 
 start_instance() {
-	local cfg="$1" param="$2"
+#
+# > >> >>> 'append_*()' and 'config_*() calls in this function are dependent <<< << <
+#  > >> >>> upon the 'load_package_config() call from 'start_service() <<< << <
+#
+#	local cfg="$1" param="$2"
+	local _cfgInstance="$1" param="$2"
 	local PROG_param
-	local listen_addr listen_port force_ip_family p url iface
+#	local listen_addr listen_port force_ipv6 p url iface
+	local listen_addr listen_port p url iface
+	local _ipv4Synonyms="^0.0.0.0$|^::ffff:0.0.0.0$" _ipv6Synonyms="^::$"
+	local _array _cfgSrvr _ctxDNSMASQ _ctxHDP _curNS _errorMessage _i _instanceIndex _loopString _sections _section _tmpString _token _updtCfgPttn
+	let "_i = 1" "_instanceIndex = 0"
 
-	config_get url             "$cfg" 'resolver_url'
-	config_get listen_addr     "$cfg" 'listen_addr' "$global_listen_addr"
-	config_get listen_port     "$cfg" 'listen_port' "$port"
-	config_get force_ip_family "$cfg" 'force_ip_family' "$global_force_ip_family"
+_debug 3 "Entered start_instance($1 $2)"
 
-	append_parm "$cfg" 'resolver_url'       '-r'
-	append_parm "$cfg" 'listen_addr'        '-a' "$global_listen_addr"        '127.0.0.1'
-	append_parm "$cfg" 'listen_port'        '-p' "$port"
-	append_boot "$cfg" 'bootstrap_dns'      '-b' "$DEFAULT_BOOTSTRAP"
-	append_parm "$cfg" 'dscp_codepoint'     '-c'
-	append_parm "$cfg" 'tcp_client_limit'   '-T' "$global_tcp_client_limit"   '20'
-	append_parm "$cfg" 'polling_interval'   '-i' "$global_polling_interval"   '120'
-	append_parm "$cfg" 'proxy_server'       '-t' "$global_proxy_server"
-	append_bool "$cfg" 'force_http1'        '-x' "$global_force_http1"
-	append_bool "$cfg" 'force_http3'        '-q' "$global_force_http3"
-	append_parm "$cfg" 'max_idle_time'      '-m' "$global_max_idle_time"      '118'
-	append_parm "$cfg" 'conn_loss_time'     '-L' "$global_conn_loss_time"     '15'
-	append_parm "$cfg" 'ca_certs_file'      '-C' "$global_ca_certs_file"
-	append_parm "$cfg" 'user'               '-u' "$global_user"
-	append_parm "$cfg" 'group'              '-g' "$global_group"
-	append_parm "$cfg" 'logfile'            '-l' "$global_logfile"
-	append_parm "$cfg" 'statistic_interval' '-s' "$global_statistic_interval" '0'
-	append_parm "$cfg" 'log_limit'          '-F' "$global_log_limit"          '0'
-	append_cnt  "$cfg" 'verbosity'          '-v' "$global_verbosity"
-	append_parm "$cfg" 'source_addr'        '-S' "$global_source_addr"
+	json_set_namespace ${_cfgInstance}JSON
+	json_select "values"
+	json_get_vars "listen_port"
+	[ $listen_port ] ||
+		{
+		json_add_string listen_port $_listen_port
+		listen_port=$_listen_port # also required for DNSMASQ configuration
 
-	if [ "$dnsmasq_config_update" = '*' ]; then
-		config_load 'dhcp'
-		config_foreach dnsmasq_doh_server 'dnsmasq' 'add' "${listen_addr}" "${listen_port}"
-		config_foreach dnsmasq_instance_append_force_dns_port 'dnsmasq'
-	elif is_alnum "$dnsmasq_config_update"; then
-		config_load 'dhcp'
-		for i in $dnsmasq_config_update; do
-			dnsmasq_doh_server "@dnsmasq[$i]" 'add' "${listen_addr}" "${listen_port}" || \
-				dnsmasq_doh_server "${i}" 'add' "${listen_addr}" "${listen_port}"
-			dnsmasq_instance_append_force_dns_port "@dnsmasq[$i]" || \
-				dnsmasq_instance_append_force_dns_port "${i}"
+_debug 3 "Added 'listen_port: $_listen_port' to ${_cfgInstance}JSON {}."
+
+		let _listen_port++
+		}
+	json_get_keys PROG_param
+	PROG_param=${PROG_param# *}
+
+_debug 3 "Keys in the ${_cfgInstance}JSON {} - $PROG_param."
+
+
+	for _loopString in $PROG_param
+		do
+		json_get_var _token $_loopString # value of option (switch)
+
+_debug 4 "Processing '$_loopString: $_token'."
+
+		json_is_a $_loopString "array" && { # reload array values (not the 'table' number)
+			json_get_values _token $_loopString
+			_token=${_token// /,}
+			}
+		json_set_namespace "optionsJSON" _curNS
+		json_get_var _tmpString $_loopString # corresponding option (switch)
+		_tmpString="-${_tmpString}" # prepend the switch indicator
+
+# extremely confused UCI option
+		[ $_loopString = "force_ipv6_resolvers" ] || # deprecated for 'force_ip_family'
+		[ $_loopString = "force_ip_family" ] &&
+		{
+		[ $_token = "IPV4" ] || # explicitly requested
+		[ $_token = "0" ] && # also
+			_token="" || # pass only the switch for IPV4 resolvers
+			{ # pass nothing for IPV6 resolvers
+			_token=""
+			_tmpString=""
+			}
+		}
+# extremely outdated option 'technique'
+		[ $_loopString = "verbosity" ] && [ $_token -gt 0 ] && {
+			_tmpString=$(
+				until [ $_i -gt $_token ]
+					do
+					echo -n "$_tmpString "
+					let _i++
+					done
+				)
+			_token=""
+			}
+		PROG_param="${PROG_param#* } $_tmpString $_token"
+		json_set_namespace $_curNS
+
+_debug 4 "Appended ${_tmpString} $_token to '$PROG_param'."
+
 		done
-	fi
+#	[ "$force_ipv6" = '1' ] || unset force_ipv6
+	[[ "$dnsmasq_config_update" =~ [^[:alnum:][:space:]\*-] ]] && {
+		output "Invalid value for dnsmasq_config_update: $dnsmasq_config_update (exiting initialisation)."
+		exit 1 # fatal error
+		}
+	_token=$(processConfig "dhcp" "dnsmasq") # request a 'ctx' (context) for dhcp.@dnsmasq[n] sections
+	[ $? -ne 0 ] && # continue processing to collect all initialisation errors
+		errMsg_push "$_token"
+	_ctxDNSMASQ=$_token
+	_token=$(processConfig "$_ctxDNSMASQ") # pass the 'ctx' > all sections of type 'dnsmasq'
+	[ $? -ne 0 ] && { # continue processing to collect all initialisation errors
+		errMsg_push "$_token"
+		}
+	_sections=$_token
+	for _section in $_sections
+		do
 
-	procd_open_instance
-# shellcheck disable=SC2086
-	procd_set_param command $PROG $PROG_param
+_debug 3 "Configuring DNSMASQ from start_instance($_cfgInstance)"
+
+# test 'force_dns' - add Safari and FF domains to the dnsmasq instance ('NXDOMAIN')
+		[ $force_dns ] && { # 'force_dns'is used as a 'gate' (later unset)
+
+_debug 3 "The 'force_dns' directive is in effect."
+
+			[ "$canary_domains_icloud" = '1' ]  && canaryDomains="${canaryDomains:+$canaryDomains }${canaryDomainsiCloud}"
+			[ "$canary_domains_mozilla" = '1' ] && canaryDomains="${canaryDomains:+$canaryDomains }${canaryDomainsMozilla}"
+			[ "$force_dns" = '1' ]              || unset force_dns
+			[ "$procd_trigger_wan6" = '1' ]     || unset procd_trigger_wan6
+			_tmpString="/${canaryDomains// //}/" # replace spaces and wrap with '/' for DNSMASQ
+# this UCI item is unconditionally added
+			_token=$(processConfig "*" $_section "({\"server\": [\"$_tmpString\"]})" "$_ctxDNSMASQ")
+
+#_tmpString=$?
+#_debug 3 "Unconditional call to processConfig({server: canary}) exit status $_tmpString."
+
+			[ $? ] || # continue processing to collect all initialisation errors
+				errMsg_push "$_token"
+			}
+# 'dnsmasq_config_update' is quoted because it may be a blank-separated string
+		_updtCfgPttn="^${dnsmasq_config_update// /$|^}$" # create a regex alteration 'anchored' pattern
+# test for all '[* | -]' dnsmasq instances in the selection string
+		if [[ ${#dnsmasq_config_update} -eq 1 && "$dnsmasq_config_update" =~ [*-] ]] ||
+# test for presence of a named dnsmasq instance in the selection string
+		[[ $_section =~ $_updtCfgPttn ]] ||
+# test for presence of a dnsmasq '.index' instance in the selection string
+		[[ $_instanceIndex =~ $_updtCfgPttn ]]; then
+# 'true' does nothing but the 'then' clause cannot be empty (omitted). The 'if' conditional construct
+# tests would have to be negated and 'and'ed' to place the incrementing in the 'then' clause
+			true # process this DNSMASQ instance (section)
+			else
+			{
+			let _instanceIndex++
+			continue # test the next DNSMASQ instance (section)
+			}
+		fi
+# fall thru and process the dnsmasq 'section'
+
+# process any 'load-balancing' (upstream) HDP servers
+		_token=$(processConfig $packageName "") # create context for https-dns-proxy
+		[ $? -ne 0 ] && { # continue processing to collect all initialisation errors
+			errMsg_push "$_token"
+			_token=""
+			}
+		_ctxHDP=$_token
+
+_debug 3 "Checking for UCI 'lb_server' items."
+
+# this is an optional UCI item and not an error if not configured
+#		_token=$(processConfig "config" "lb_server" "$_ctxHDP")
+#		[ $? -ne 0 ] &&
+#			token=""
+#		_array=$_token
+#		for _cfgSrvr in $_array
+		for _cfgSrvr in $lb_server # variable was instantiated from 'directives' {}
+			do
+# this UCI item is unconditionally added
+			_token=$(processConfig "*" $_section "({\"server\": [\"$_cfgSrvr\"]})" "$_ctxDNSMASQ")
+
+#_tmpString=$?
+#_debug 3 "Unconditional call to processConfig({lb_server: $_cfgSrvr}) exit status $_tmpString."
+
+			[ $? ] || # continue processing to collect all initialisation errors
+				errMsg_push "$_token"
+			done
+
+_debug 3 "Checking for configured UCI 'server' items."
+
+# filter any configured upstream DNSes that are not domain nor port specific
+		_token=$(processConfig $_section "server" "$_ctxDNSMASQ")
+		[ $? -ne 0 ] && { # continue processing to collect all initialisation errors
+			errMsg_push "$_token"
+			_token=""
+			}
+		_array=$_token # for 'readability'
+		for _cfgSrvr in $_array # double quote (values are 'space' delimited)
+			do
+			[[ ! $_cfgSrvr =~ [/#] ]] && {
+				_token=$(processConfig "-" $_section "server $_cfgSrvr" "$_ctxDNSMASQ") # remove DNS forwarder
+				[ $? -ne 0 ] && # continue processing to collect all initialisation errors
+				errMsg_push "$_token"
+
+_debug 3 "Deleted $_cfgSrvr from DNSMASQ configuration."
+
+			}
+			done
+
+		json_get_vars "listen_addr" # current NS {} is 'cfg...'
+		[ $listen_addr ] || # required for DNSMASQ configuration
+
+			listen_addr=$_listen_addr
+
+_debug 3 "Perform matching for 'wildcard' IP addresses with '$listen_addr'."
+
+		[[ $listen_addr =~ $_ipv4Synonyms ]] && listen_addr="127.0.0.1"
+		[[ $listen_addr =~ $_ipv6Synonyms ]] && listen_addr="::1"
+
+_debug 3 "Setting UCI item 'noresolv' for DNSMASQ to true."
+
+# this UCI item is unconditionally added
+		_token=$(processConfig "*" $_section "({\"noresolv\": \"true\"})" "$_ctxDNSMASQ") # UCI ignores duplicates
+
+#_tmpString=$?
+#_debug 3 "Unconditional call to processConfig(noresolv) exit status $_tmpString."
+
+		[ $? ] || # continue processing to collect all initialisation errors
+			errMsg_push "$_token"
+# this UCI item is unconditionally added
+		_token=$(processConfig "*" $_section "({\"server\": [\"$listen_addr#$listen_port\"]})" "$_ctxDNSMASQ") # remove if present
+
+#_tmpString=$?
+#_debug 3 "Unconditional call to processConfig([addr#port]) exit status $_tmpString."
+
+		[ $? ] || # continue processing to collect all initialisation errors
+			errMsg_push "$_token"
+# test if this dnsmasq instance is listening on a non-standard port
+		[ $force_dns ] && {
+			_token=$(processConfig $_section "port" "$_ctxDNSMASQ")
+			[ $? -ne 0 ] && { # optional (not present is OK)
+				true
+				} || {
+				_i=$_token # for 'readability'
+# build a space-separated string of ports that dnsmasq is configured to listen on
+# these ports will be blocked with a firewall rule when 'force_dns' is true
+#			case $force_dns_port in # use a switch because it supports globbing ('*') and alternation
+				case $force_dns_port in # use a switch because it supports globbing ('*') and alternation
+					("$_i "* | *" $_i "* | *" $_i") # test for duplicate in the string
+					true
+					;;
+					(*)
+					force_dns_port="$force_dns_port $_i" # append the port
+					;;
+				esac
+				}
+			}
+		done
+	procd_open_instance $_cfgInstance
+	procd_set_param command $PROG
+
+_debug 3 "Appending '$PROG_param' to $_cfgInstance instance."
+
+	procd_append_param command $PROG_param
 	procd_set_param stderr 1
 	procd_set_param stdout 1
 	procd_set_param respawn
-	procd_open_data
-	json_add_object mdns
-		procd_add_mdns_service "$packageName" 'udp' "$listen_port" "DNS over HTTPS proxy"
-	json_close_object
-	if [ -n "$force_dns" ]; then
-		json_add_array firewall
-		for iface in ${force_dns_src_interface//,/ }; do
-			for p in ${force_dns_port//,/ }; do
-				if is_port_listening "$p"; then
-					json_add_object ''
+	procd_set_param file $packageName "/etc/init.d/$packageName reload on_config_change"
+# pass 'interested' interfaces to ubus
+	PROG_param=
+	_tmpString=$(ubus -S list network.interface.*)
+
+_debug 3 "Found network interfaces: $_tmpString"
+
+	for _loopString in $_tmpString
+		do
+		_loopString=${_loopString##*.} # strip away text before (inclusive) last '.'
+		[ $_loopString == "loopback" ] && continue
+		PROG_param="$PROG_param $_loopString"
+		done
+	. /lib/functions/network.sh
+	network_get_device _loopString "lan" # physical > logical (L3) device
+	network_flush_cache
+	PROG_param="$PROG_param $_loopString"
+
+_debug 4 "Adding network interfaces: $PROG_param to instance $_cfgInstance."
+
+	procd_set_param netdev $PROG_param
+
+	_token=$(processConfig "config" "advertise_mdns" "$_ctxHDP") # this is optional (not an error)
+#	[ $? -ne 0 ] && # continue processing to collect all initialisation errors
+#		errMsg_push$_token
+	[ $? -eq 0 ] && { # test for presence of 'mDNS (boolean) switch'
+
+_debug 3 "Adding 'mdn' service to instance $_cfgInstance."
+
+#		procd_open_data # the object 'data' is also used by 'firewall'
+#		json_add_object "mdns"
+#		procd_add_mdns_service "$packageName" 'udp' "$listen_port" "DNS over HTTPS proxy"
+		procd_add_mdns "$packageName" 'udp' "$listen_port" "DNS over HTTPS proxy"
+#		json_close_object
+		}
+	if [ -n "$force_dns" ]
+		then
+		json_set_namespace "procd" _curNS
+		_json_no_warning=1
+		json_select "data"
+		_tmpString=$?
+		unset _json_no_warning force_dns
+		[ $_tmpString -eq 1 ] &&
+			procd_open_data # the object 'data' is not defined
+		json_add_array "firewall"
+		for iface in $force_dns_src_interface
+			do
+			for p in $force_dns_port
+				do
+				json_add_object ''
+				if is_port_listening "$p"
+					then
 					json_add_string type 'redirect'
 					json_add_string target 'DNAT'
-					json_add_string src "$iface"
-					json_add_string proto 'tcp udp'
 					json_add_string src_dport '53'
-					json_add_string dest_port "$p"
 					json_add_string family 'any'
 					json_add_boolean reflection '0'
-					json_close_object
-				else
-					json_add_object ''
+					else
 					json_add_string type 'rule'
-					json_add_string src "$iface"
 					json_add_string dest '*'
-					json_add_string proto 'tcp udp'
-					json_add_string dest_port "$p"
 					json_add_string target 'REJECT'
-					json_close_object
 				fi
+				json_add_string src "$iface"
+				json_add_string proto 'tcp udp'
+				json_add_string dest_port "$p"
+				json_close_object
 			done
 		done
 		json_close_array
-		unset force_dns
+		procd_close_data
+		json_set_namespace $_curNS
 	fi
-	procd_close_data
+
+# get & set string(s) of critical error(s) in the ubus instance (it will not be launched)
+	errMsg_pop "_errorMessage" # request stored message (LIFO) with the name of a variable
+	while [ "$_errorMessage" ]
+		do
+
+_debug 3 "errMsg_pop() returned: $_errorMessage with length: ${#_errorMessage}."
+
+# terminate error messages with a non-printing but searchable character (when dumping errors in a CLI)
+		procd_append_param error "${_errorMessage}" # '_append_' calls '_set_' for the first string
+		errMsg_pop "_errorMessage" # request previous stored message
+# revert UCI changes to DNSMASQ to ensure DNS service without HDP
+#
+# it is possible (but not probable) that a HDP instance initialises without errors and others do not
+#  all UCI changes will be reverted for a 'shared' DNSMASQ instance because UCI has no discriminant (flag) to
+#  indicate the source of the delta(s) nor the target ('section' / '.name') for the 'revert' method
+		ubus -S call uci revert "{\"config\": \"$_ctxDNSMASQ\"}" # can be issued multiple times without adverse effect
+		done
+
 	procd_close_instance
 
-# shellcheck disable=SC2181
-	if [ "$?" -eq 0 ]; then
-		output_ok
-		notrack_ports="${notrack_ports:+${notrack_ports}, }${listen_port}"
-		port="$((port+1))"
-	else
+	[ "$?" -eq 0 ] &&
+		output_ok ||
 		output_fail
-	fi
 }
+# - - - - - - - - - - - - #
 
 start_service() {
+
+	. /usr/libexec/UCI2JSON/processConfig_lib_26.16.sh
+	ubus -S list network.interface.* || {
+	output "No network interfaces found. Returning with exit status: 1 \n"
+	return 1 # network interfaces are not yet available ('up')
+	}
+
 	local param="$1"
-	local canaryDomains
-	local force_dns="$force_dns"
-	local port=5053
+#	local canaryDomains
+#	local force_dns=$force_dns
+#	local port=5053
+	local _instance _i _ctxHDP _token
 
-	[ "$param" = 'on_boot' ] && hdp_boot_flag='true' && return 0
+	. /usr/share/libubox/jshn.sh
+	output "Starting $serviceName instances\\n"
 
-	output "Starting $serviceName instances ${param:+${param} }"
-	load_package_config "$param"
-	dhcp_backup 'create'
-	config_load "$packageName"
-	config_foreach start_instance "$packageName" "$param"
-	output "\\n"
-	if uci_changes 'dhcp'; then
-		output "Updating dnsmasq config "
-		if uci_commit 'dhcp'; then
-			output_okn
-			param='on_config_update'
-		else
-			output_failn
-		fi
-	fi
-	case "$param" in
-		on_boot|on_config_update|on_hotplug)
-			output "Restarting dnsmasq ${param:+${param} }"
-			if dnsmasq_restart; then
-				output_okn
-			else
-				output_failn
-			fi
-		;;
-	esac
-	if [ -n "$notrack_dns" ] && [ -n "$notrack_ports" ]; then
-		output "Updating notrack rules "
-		if notrack_nft update "$notrack_ports"; then
-			output_okn
-		else
-			output_failn
-		fi
-	else
-		notrack_nft remove
-	fi
-#	if ! is_resolver_working; then
-#		rc_procd stop_service 'on_failed_health_check' && service_stopped 'on_failed_health_check'
+_debug 4 "Calling 'load_package_config(}'."
+
+	load_package_config # populate NSes for directives and instances
+
+_debug 4 "Returned from 'load_package_config(}'."
+
+	json_set_namespace "directives" # contains no child {}
+	json_get_keys _k
+
+_debug 4 "Keys in the directives {} - $_k."
+
+	json_get_vars $_k # create shell variables from JSON
+# preserve these default values
+	_listen_addr=$listen_addr
+	_listen_port=$listen_port
+	unset listen_addr listen_port
+
+	for _K in $_k # iterate over keys for UCI list items
+		do
+		json_is_a $_K "array" && # reload array values (not the 'table' number)
+			json_get_values ${_K} $_K
+		done
+
+	json_cleanup
+
+_debug 3 "Entered start_service($@)"
+
+	_token=$(processConfig $packageName $packageName) # request a 'ctx' token
+	[ $? -ne 0 ] && {
+		errMsg_push "$_token"
+		} || {
+		_ctxHDP=$_token
+#		exit 1 # collected errors will be added to the ubus instance (that will not be launched)
+		}
+	for _instance in $(processConfig "$_ctxHDP") # request all instances of 'https-dns-proxy'
+		do
+
+_debug 3 "Calling start_instance($_instance)"
+
+		start_instance $_instance $param
+		done
+	output '\n'
+#	if uci_changes "dhcp"; then
+#	if ubus call uci changes "{\"config\": \"dhcp\"}" &>/dev/null; then
+#		output "Updating dnsmasq config "
+#			output_okn
+#			output "Restarting dnsmasq on_config_update "
+#			if dnsmasq_restart; then output_okn; else output_failn; fi
+#		else
+#			output_failn
 #	fi
 }
+# - - - - - - - - - - - - #
+
+service_started() {
+
+_debug 3 "Entered service_started($@)"
+
+	[ -n "$force_dns" ] &&
+		procd_set_config_changed "firewall"
+	output_okn "Reloading DNSMASQ"
+	procd_set_config_changed "dhcp"
+}
+# - - - - - - - - - - - - #
+
+service_triggers() {
+#	local wan wan6 i
+	local _wan _wan6 _token _ctxHDP
+
+_debug 3 "Entered service_triggers($@)"
+
+	set -- $(ubus -S list network.interface.*) # assign 'words' to $1...
+	[ $# -eq 0 ] && { # this is an attempt to negate a race condition (interface(s) not yet available)
+
+_debug 3 "No interfaces found."
+
+# set a 'universal' trigger for events from any interface
+#		output "Setting 'raw' trigger (interface(s) not yet available) "
+#		procd_add_raw_trigger "interface.*.up" 5000 "/etc/init.d/$packageName" start 'trigger' && output_ok || output_fail
+#		output '\n'
+#		return 0
+
+# use the global default 'source' interface to initially set triggers (when none have an 'up' status)
+#		PROC_CFG_V=1 # set error logging on (HDP instances are not yet instaniated)
+		_token=$(processConfig $packageName "") # create context for https-dns-proxy
+		[ $? -ne 0 ] &&
+_debug 3 "$_token"
+		_ctxHDP=$_token
+		_token=$(processConfig "config" "force_dns_src_interface" "$_ctxHDP")
+		[ $? -ne 0 ] && {
+_debug 3 "$_token"
+			_token="lan" # no 'default' found (try 'lan')
+			}
+#		unset PROC_CFG_V
+		_wan=$_token
+		} || {
+		_wan=${1##*.}
+
+_debug 3 "Found IPV4 interface: $_wan"
+
+		if [ -n "$procd_trigger_wan6" ]; then
+#		network_find_wan6 wan6  # this funcion 'knows' the second interface is the IPV6 WAN
+			_wan6=${2##*.}
+
+_debug 3 "Found IPV6 interface: $_iwan6"
+
+#			wan6="${wan6:-wan6}"
+		fi
+		}
+
+#	procd_add_interface_trigger "interface.*" $i "/etc/init.d/$packageName" reload 'reload' && output_ok || output_fail
+
+# these are both WAN(6) and LAN(6) events
+	output "Setting 'interface.update' trigger for $_wan "
+	procd_add_interface_trigger "interface.update" $_wan "/etc/init.d/$packageName" reload && output_ok || output_fail
+	output "\\n"
+	output "Setting 'interface.up' trigger for $_wan "
+	procd_add_interface_trigger "interface.up" $_wan "/etc/init.d/$packageName" start && output_ok || output_fail
+	output "\\n"
+# when an interface goes down do not 'tear down' the procd instance(s) and their ubus 'triggers'
+#	output "Setting 'interface.down' trigger for $_wan "
+#	procd_add_interface_trigger "interface.down" $_wan "/etc/init.d/$packageName" stop && output_ok || output_fail
+#	output '\n'
+# moved to ''start_instance()'
+#	procd_add_config_trigger "config.change" "$packageName" "/etc/init.d/$packageName" reload 'on_config_change'
+}
+# - - - - - - - - - - - - #
 
 stop_service() {
-	local param="$1"
-	local canaryDomains
-	local _error=
-	output "Stopping $serviceName ${param:+${param} }"
-	load_package_config "$param"
-	dhcp_backup 'restore'
-	if uci_changes 'dhcp'; then
-		uci_commit 'dhcp'
-		dnsmasq_restart || _error=1
+#	local param="$1"
+#	local canaryDomains
+	local _status
+
+_debug 3 "Entered stop_service($@)"
+
+#	output "Stopping $serviceName ${param:+$param }"
+	output "Stopping $serviceName $@"
+#	load_package_config "$param"
+#	dhcp_backup 'restore'
+#	if uci_changes 'dhcp'; then
+#	if uci_revert "dhcp"; then
+	if ubus -S call uci revert "{\"config\": \"dhcp\"}"
+		then
+#		uci_commit 'dhcp'
+#		dnsmasq_restart || _error=1
+#		if dnsmasq_restart
+		procd_set_config_changed "dhcp"
+		_status=$_OK_
+		else
+		_status=$_FAIL_
 	fi
-	notrack_nft remove || _error=1
-# shellcheck disable=SC2015
-	[ -z "$_error" ] && output_okn || output_failn
+	output "$_status\\n"
+#	[ -z "$_error" ] && output_okn || output_failn
 }
+# - - - - - - - - - - - - #
 
-# shellcheck disable=SC2015
-service_triggers() {
-	local wan wan6 i
-	if [ -n "$hdp_boot_flag" ]; then
-		output "Setting trigger (on_boot) "
-		procd_add_raw_trigger "interface.*.up" 5000 "/etc/init.d/${packageName}" reload 'on_interface_up' && output_okn || output_failn
-	else
-		. "${IPKG_INSTROOT}/lib/functions/network.sh"
-		network_flush_cache
-		network_find_wan wan
-		wan="${wan:-wan}"
-		if [ -n "$procd_trigger_wan6" ]; then
-			network_find_wan6 wan6
-			wan6="${wan6:-wan6}"
-		fi
-		output "Setting trigger${wan6:+s} for $wan ${wan6:+${wan6} }"
-		for i in $wan $wan6; do
-			procd_add_interface_trigger "interface.*" "$i" "/etc/init.d/${packageName}" reset 'on_interface_trigger' && output_ok || output_fail
-		done
-		output '\n'
-		procd_add_config_trigger "config.change" "$packageName" "/etc/init.d/${packageName}" reload 'on_config_change'
-	fi
+service_stopped() {
+	. /usr/share/libubox/jshn.sh
+
+_debug 3 "Entered service_stopped($@)"
+
+	json_load $(ubus -S call uci get "{\"config\": \"$packageName\", \"section\": \"config\", \"option\": \"force_dns\"}")
+	json_get_vars "value"
+	[ $value -eq 1 ] && procd_set_config_changed "firewall"
 }
+# - - - - - - - - - - - - #
 
-# These run for their side effect only (flag the firewall for reconfig). Force a
-# 0 return so a falsy test doesn't become the exit code of start/reload/restart —
-# force_dns/notrack_dns are empty in this scope, so without this restart exits 1
-# even on a successful start. See issue #11.
-service_started() { { [ -n "$force_dns" ] || [ -n "$notrack_dns" ]; } && procd_set_config_changed firewall; return 0; }
-service_stopped() { { [ -n "$force_dns" ] || [ -n "$notrack_dns" ]; } && procd_set_config_changed firewall; return 0; }
-restart() { reload "$@"; }
+reload_service() {
 
-# Network-change handler. Instead of a full daemon restart on every WAN flap,
-# ask procd to send SIGUSR1 to the running instances so they rebuild libcurl's
-# connection pool and re-resolve the resolver hostname in-process (upstream
-# issue #207). procd_send_signal resolves the signal name to the correct
-# per-arch number (it differs on MIPS) and '*' targets every instance of the
-# service. Falls back to a normal reload when procd has no instance to signal
-# (e.g. the service isn't running yet), so an early network event still starts it.
-reset() {
-	local param="$1"
-	output "Resetting $serviceName ${param:+${param} }"
-	if procd_send_signal "$packageName" '*' 'USR1'; then
-		output_okn
-	else
-		output_failn
-		reload "$param"
-	fi
+_debug 3 "Entered reload_service($@)"
+
+# the call to procd_kill() will stop the service
+# stop_service "$@" # this reverts and reestablishes the UCI configuration for DNSMASQ
+
+	procd_kill $packageName # remove instance and / or trigger objects from ubus
+	procd_open_service $packageName # prepare a procd command message
+	start_service "$@" # add instances
+	procd_close_service # send a procd command message
+	service_started # drive the firewall change
 }
+# - - - - - - - - - - - - #
 
-dnsmasq_instance_append_force_dns_port() {
-	local cfg="$1" instance_port
-	[ "$(uci_get 'dhcp' "$cfg")" = "dnsmasq" ] || return 1
-	config_get instance_port "$cfg" 'port' '53'
-	[ "$instance_port" = "0" ] && return 0
-	str_contains_word "$force_dns_port" "$instance_port" || force_dns_port="${force_dns_port:+${force_dns_port} }${instance_port}"
-}
+#boot() {
 
-dnsmasq_doh_server() {
-	local cfg="$1" param="$2" address="${3:-127.0.0.1}" port="$4" i
-	[ "$(uci_get 'dhcp' "$cfg")" = "dnsmasq" ] || return 1
-	case "$param" in
-		add)
-			if [ -n "$force_dns" ]; then
-				for i in $canaryDomains; do
-					uci_add_list_if_new 'dhcp' "$cfg" 'server' "/${i}/"
-				done
-			fi
-			case $address in
-				0.0.0.0|::ffff:0.0.0.0) address='127.0.0.1';;
-				::) address='::1';;
-			esac
-			uci_add_list_if_new 'dhcp' "$cfg" 'server' "${address}#${port}"
-			uci_add_list_if_new 'dhcp' "$cfg" 'doh_server' "${address}#${port}"
-		;;
-		remove)
-			for i in $(uci_get 'dhcp' "$cfg" 'doh_server'); do
-				uci_remove_list 'dhcp' "$cfg" 'server' "$i"
-				uci_remove_list 'dhcp' "$cfg" 'doh_server' "$i"
-			done
-			for i in $canaryDomains; do
-				uci_remove_list 'dhcp' "$cfg" 'server' "/${i}/"
-				uci_remove_list 'dhcp' "$cfg" 'doh_server' "/${i}/"
-			done
-		;;
-	esac
-}
+#logger -t $packageName "[$$]" -p "user.7" "Entered boot()"
 
-dhcp_backup() {
-	_dnsmasq_create_server_backup() {
-		local cfg="$1" i
-		[ "$(uci_get 'dhcp' "$cfg")" = "dnsmasq" ] || return 1
-	#	uci_remove 'dhcp' "$cfg" 'doh_server' # this removes outdated doh_server entries, but causes unnecessary dnsmasq restarts
-		if [ -z "$(uci_get 'dhcp' "$cfg" 'doh_backup_noresolv')" ]; then
-			if [ -z "$(uci_get 'dhcp' "$cfg" 'noresolv')" ]; then
-				uci_set 'dhcp' "$cfg" 'doh_backup_noresolv' '-1'
-			else
-				uci_set 'dhcp' "$cfg" 'doh_backup_noresolv' "$(uci_get 'dhcp' "$cfg" noresolv)"
-			fi
-			uci_set 'dhcp' "$cfg" 'noresolv' 1
-		fi
-		if [ -z "$(uci_get 'dhcp' "$cfg" 'doh_backup_server')" ]; then
-			if [ -z "$(uci_get 'dhcp' "$cfg" 'server')" ]; then
-				uci_add_list 'dhcp' "$cfg" 'doh_backup_server' ""
-			fi
-			for i in $(uci_get 'dhcp' "$cfg" 'server'); do
-				uci_add_list 'dhcp' "$cfg" 'doh_backup_server' "$i"
-				if [ "$i" = "$(echo "$i" | tr -d /\#)" ]; then
-					uci_remove_list 'dhcp' "$cfg" 'server' "$i"
-				fi
-			done
-		fi
-		return 0
-	}
-# shellcheck disable=SC2317
-	_dnsmasq_restore_server_backup() {
-		local cfg="$1" i
-		[ "$(uci_get 'dhcp' "$cfg")" = "dnsmasq" ] || return 0
-		if [ -n "$(uci_get 'dhcp' "$cfg" 'doh_backup_noresolv')" ]; then
-			if [ "$(uci_get 'dhcp' "$cfg" 'doh_backup_noresolv')" = "-1" ]; then
-				uci_remove 'dhcp' "$cfg" 'noresolv'
-			else
-				uci_set 'dhcp' "$cfg" 'noresolv' "$(uci_get 'dhcp' "$cfg" 'doh_backup_noresolv')"
-			fi
-			uci_remove 'dhcp' "$cfg" 'doh_backup_noresolv'
-		fi
-		if uci_get 'dhcp' "$cfg" 'doh_backup_server' >/dev/null 2>&1; then
-			dnsmasq_doh_server "$cfg" 'remove'
-			for i in $(uci_get 'dhcp' "$cfg" 'doh_backup_server'); do
-				uci_add_list_if_new 'dhcp' "$cfg" 'server' "$i"
-			done
-			uci_remove 'dhcp' "$cfg" 'doh_backup_server'
-		fi
-	}
-	local callback i
-	# Both create and restore must respect dnsmasq_config_update: restoring
-	# instances the package was never allowed to touch clobbers manually
-	# maintained 'list server' entries on stop/reboot. See issue #223.
-	dnsmasq_config_update_enabled || return 0
-	case "$1" in
-		create)  callback='_dnsmasq_create_server_backup';;
-		restore) callback='_dnsmasq_restore_server_backup';;
-		*) return 0;;
-	esac
-	config_load 'dhcp'
-	if [ "$dnsmasq_config_update" = '*' ]; then
-		config_foreach "$callback" 'dnsmasq'
-	else
-		for i in $dnsmasq_config_update; do
-			if [ -n "$(uci_get 'dhcp' "@dnsmasq[$i]")" ]; then
-				"$callback" "@dnsmasq[$i]"
-			elif [ -n "$(uci_get 'dhcp' "$i")" ]; then
-				"$callback" "$i"
-			fi
-		done
-	fi
+#	rc_procd start_service 'on_boot' && service_started 'on_boot'
+#}
+# - - - - - - - - - - - - #
+#restart() { reload "$@"; }
+restart() {
+
+_debug 3 "Entered restart($@)"
+
+reload_service
 }
+# - - - - - - - - - - - - #
+
+stop() {
+
+_debug 3 "Entered stop($@)"
+
+stop_service "$@"
+}
+# - - - - - - - - - - - - #
