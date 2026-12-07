@@ -493,6 +493,22 @@ dhcp_backup 'restore'
 val="$(uci_get "dhcp" "cfg01" "noresolv")"
 assert_eq "dhcp_backup restore: noresolv=1 preserved" "1" "$val"
 
+# Test: a reboot of an enabled service keeps the DoH servers of dnsmasq (no stop, so no restore);
+# a disabled service is stopped as before
+assert_eq "shutdown() is defined by the init script" "function" "$(type -t shutdown)"
+if [ "$(type -t shutdown)" = "function" ]; then
+	stop() { stop_called=1; }
+	enabled() { return 0; }
+	stop_called=0
+	shutdown
+	assert_eq "shutdown of an enabled service: no stop" "0" "$stop_called"
+	enabled() { return 1; }
+	stop_called=0
+	shutdown
+	assert_eq "shutdown of a disabled service: stop" "1" "$stop_called"
+	unset -f stop enabled
+fi
+
 printf "\n##\n## 06: dnsmasq_instance_append_force_dns_port\n##\n\n"
 
 rm -f "$__uci_store"/*
