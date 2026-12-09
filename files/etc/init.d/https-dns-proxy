@@ -419,7 +419,7 @@ start_service() {
 	dhcp_backup 'create'
 	config_load "$packageName"
 	config_foreach start_instance "$packageName" "$param"
-	dnsmasq_prune_servers
+	dhcp_backup 'prune'
 	output "\\n"
 	if uci_changes 'dhcp'; then
 		output "Updating dnsmasq config "
@@ -545,6 +545,7 @@ dnsmasq_doh_server() {
 				for i in $canaryDomains; do
 					uci_add_list_if_new 'dhcp' "$cfg" 'server' "/${i}/"
 					uci_add_list_if_new 'dhcp' "$cfg" 'doh_server' "/${i}/"
+					active_doh_servers="$active_doh_servers /${i}/"
 				done
 			fi
 			case $address in
@@ -553,10 +554,7 @@ dnsmasq_doh_server() {
 			esac
 			uci_add_list_if_new 'dhcp' "$cfg" 'server' "${address}#${port}"
 			uci_add_list_if_new 'dhcp' "$cfg" 'doh_server' "${address}#${port}"
-			case " $active_doh_servers " in
-				*" ${address}#${port} "*) ;;
-				*) active_doh_servers="${active_doh_servers:+$active_doh_servers }${address}#${port}";;
-			esac
+			active_doh_servers="$active_doh_servers ${address}#${port}"
 		;;
 		remove)
 			for i in $(uci_get 'dhcp' "$cfg" 'doh_server'); do
@@ -568,36 +566,15 @@ dnsmasq_doh_server() {
 				uci_remove_list 'dhcp' "$cfg" 'doh_server' "/${i}/"
 			done
 		;;
+		prune)
+			# Remove tracked entries the current reload did not add.
+			for i in $(uci_get 'dhcp' "$cfg" 'doh_server'); do
+				case " $active_doh_servers " in *" $i "*) continue;; esac
+				uci_remove_list 'dhcp' "$cfg" 'server' "$i"
+				uci_remove_list 'dhcp' "$cfg" 'doh_server' "$i"
+			done
+		;;
 	esac
-}
-
-dnsmasq_doh_server_prune() {
-	local cfg="$1" i j found
-	[ "$(uci_get 'dhcp' "$cfg")" = "dnsmasq" ] || return 1
-	for i in $(uci_get 'dhcp' "$cfg" 'doh_server'); do
-		case "$i" in *'#'*) ;; *) continue;; esac
-		found=
-		for j in $active_doh_servers; do
-			[ "$i" = "$j" ] && { found=1; break; }
-		done
-		[ -n "$found" ] && continue
-		uci_remove_list 'dhcp' "$cfg" 'server' "$i"
-		uci_remove_list 'dhcp' "$cfg" 'doh_server' "$i"
-	done
-	return 0
-}
-
-dnsmasq_prune_servers() {
-	local i
-	dnsmasq_config_update_enabled || return 0
-	config_load 'dhcp'
-	if [ "$dnsmasq_config_update" = '*' ]; then
-		config_foreach dnsmasq_doh_server_prune 'dnsmasq'
-	else
-		for i in $dnsmasq_config_update; do
-			dnsmasq_doh_server_prune "@dnsmasq[$i]" || dnsmasq_doh_server_prune "$i"
-		done
-	fi
 }
 
 dhcp_backup() {
@@ -626,6 +603,8 @@ dhcp_backup() {
 		fi
 		return 0
 	}
+# shellcheck disable=SC2317,SC2329
+	_dnsmasq_prune_servers() { dnsmasq_doh_server "$1" 'prune'; }
 # shellcheck disable=SC2317
 	_dnsmasq_restore_server_backup() {
 		local cfg="$1" i
@@ -654,6 +633,7 @@ dhcp_backup() {
 	case "$1" in
 		create)  callback='_dnsmasq_create_server_backup';;
 		restore) callback='_dnsmasq_restore_server_backup';;
+		prune)   callback='_dnsmasq_prune_servers';;
 		*) return 0;;
 	esac
 	config_load 'dhcp'

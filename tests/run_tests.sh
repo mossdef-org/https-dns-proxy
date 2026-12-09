@@ -117,7 +117,7 @@ uci_remove_list() {
 	local pkg="$1" sec="$2" opt="$3" val="$4"
 	local f="$(_uci_file "$pkg" "$sec" "$opt")"
 	[ -f "$f" ] || return 0
-	local cur new=""
+	local cur new="" i
 	cur="$(cat "$f")"
 	for i in $cur; do
 		[ "$i" = "$val" ] && continue
@@ -365,6 +365,9 @@ echo "$val" | grep -q "/use-application-dns.net/"
 assert_rc "doh_server add with canary: Mozilla canary in server list" 0 $?
 echo "$val" | grep -q "127.0.0.1#5053"
 assert_rc "doh_server add with canary: DoH server in server list" 0 $?
+val="$(uci_get "dhcp" "cfg02" "doh_server")"
+echo "$val" | grep -q "/mask.icloud.com/"
+assert_rc "doh_server add with canary: iCloud canary tracked in doh_server" 0 $?
 
 # ── add mode: address normalization ──
 
@@ -424,14 +427,21 @@ uci_set "dhcp" "cfg01" ".type" "dnsmasq"
 uci_set "dhcp" "cfg01" "server" "8.8.8.8 /mask.icloud.com/ 127.0.0.1#5053 127.0.0.1#5054 127.0.0.1#5055"
 uci_set "dhcp" "cfg01" "doh_server" "/mask.icloud.com/ 127.0.0.1#5053 127.0.0.1#5055"
 dnsmasq_config_update="*"
-active_doh_servers="127.0.0.1#5053"
+active_doh_servers=" /mask.icloud.com/ 127.0.0.1#5053"
 
-dnsmasq_prune_servers
+dhcp_backup 'prune'
 
 val="$(uci_get "dhcp" "cfg01" "server")"
 assert_eq "prune: stale tracked listener removed from server" "8.8.8.8 /mask.icloud.com/ 127.0.0.1#5053 127.0.0.1#5054" "$val"
 val="$(uci_get "dhcp" "cfg01" "doh_server")"
 assert_eq "prune: stale tracked listener removed from doh_server" "/mask.icloud.com/ 127.0.0.1#5053" "$val"
+
+active_doh_servers=" 127.0.0.1#5053"
+dhcp_backup 'prune'
+val="$(uci_get "dhcp" "cfg01" "server")"
+assert_eq "prune: canary no longer added is removed from server" "8.8.8.8 127.0.0.1#5053 127.0.0.1#5054" "$val"
+val="$(uci_get "dhcp" "cfg01" "doh_server")"
+assert_eq "prune: canary no longer added is removed from doh_server" "127.0.0.1#5053" "$val"
 
 rm -f "$__uci_store"/*
 uci_set "dhcp" "cfg01" ".type" "dnsmasq"
@@ -443,7 +453,7 @@ uci_set "dhcp" "cfg02" "doh_server" "127.0.0.1#5055"
 dnsmasq_config_update="cfg01"
 active_doh_servers="127.0.0.1#5053"
 
-dnsmasq_prune_servers
+dhcp_backup 'prune'
 
 val="$(uci_get "dhcp" "cfg01" "server")"
 assert_eq "prune: selected named dnsmasq instance is reconciled" "127.0.0.1#5053" "$val"
@@ -453,7 +463,7 @@ assert_eq "prune: unselected dnsmasq instance is untouched" "127.0.0.1#5055" "$v
 uci_set "dhcp" "cfg01" "server" "127.0.0.1#5053 127.0.0.1#5054"
 uci_set "dhcp" "cfg01" "doh_server" "127.0.0.1#5053 127.0.0.1#5054"
 dnsmasq_config_update="-"
-dnsmasq_prune_servers
+dhcp_backup 'prune'
 val="$(uci_get "dhcp" "cfg01" "server")"
 assert_eq "prune: opt-out leaves dnsmasq untouched" "127.0.0.1#5053 127.0.0.1#5054" "$val"
 
@@ -463,7 +473,7 @@ uci_set "dhcp" "cfg01" "server" "8.8.8.8 127.0.0.1#5053"
 uci_set "dhcp" "cfg01" "doh_server" "127.0.0.1#5053"
 dnsmasq_config_update="*"
 active_doh_servers=""
-dnsmasq_prune_servers
+dhcp_backup 'prune'
 val="$(uci_get "dhcp" "cfg01" "server")"
 assert_eq "prune: no active instances removes only tracked listeners" "8.8.8.8" "$val"
 
