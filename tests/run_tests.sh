@@ -477,6 +477,30 @@ dhcp_backup 'prune'
 val="$(uci_get "dhcp" "cfg01" "server")"
 assert_eq "prune: no active instances removes only tracked listeners" "8.8.8.8" "$val"
 
+# The user's own entry that matches a canary domain is tracked on start;
+# turning the canary off must not drop it from the server list on reload.
+rm -f "$__uci_store"/*
+uci_set "dhcp" "cfg01" ".type" "dnsmasq"
+uci_set "dhcp" "cfg01" "server" "/use-application-dns.net/"
+dnsmasq_config_update="*"
+force_dns="1"
+canaryDomains="use-application-dns.net"
+dhcp_backup 'create'
+active_doh_servers=
+dnsmasq_doh_server "cfg01" 'add' '127.0.0.1' '5053'
+canaryDomains=""
+active_doh_servers=
+dnsmasq_doh_server "cfg01" 'add' '127.0.0.1' '5053'
+dhcp_backup 'prune'
+val="$(uci_get "dhcp" "cfg01" "server")"
+assert_eq "prune: user's own canary entry kept in server" "/use-application-dns.net/ 127.0.0.1#5053" "$val"
+val="$(uci_get "dhcp" "cfg01" "doh_server")"
+assert_eq "prune: user's own canary entry no longer tracked" "127.0.0.1#5053" "$val"
+dhcp_backup 'restore'
+val="$(uci_get "dhcp" "cfg01" "server")"
+assert_eq "prune: user's own canary entry restored once on stop" "/use-application-dns.net/" "$val"
+force_dns=""
+
 printf "\n##\n## 04: dhcp_backup create/restore\n##\n\n"
 
 # Reset state
