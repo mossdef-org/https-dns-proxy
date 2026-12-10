@@ -2,14 +2,14 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=https-dns-proxy
-PKG_VERSION:=2026.07.21
+PKG_VERSION:=2026.12.04
 PKG_RELEASE:=1
 PKG_CPE_ID:=cpe:/a:mossdef:https-dns-proxy
 
 PKG_SOURCE_PROTO:=git
-PKG_SOURCE_URL:=https://github.com/mossdef-org/https_dns_proxy/
-PKG_MIRROR_HASH:=566b70c2a60cfa5dcc716b9dd63929b5ac5d596f1f7c3e1b35934ce9c043eba8
-PKG_SOURCE_VERSION:=c029f8adbe1708983f1d1dead14ab1791db7489d
+PKG_SOURCE_URL:=https://github.com/aarond10/https_dns_proxy/
+PKG_MIRROR_HASH:=b1b4333274efe708be9dfb17c46c37ff7a1b4e694008dbcc073c889e1e6d784c
+PKG_SOURCE_VERSION:=f654e5577bbb0c8d9d60aced60db193d109b7888
 
 PKG_MAINTAINER:=Stan Grishin <stangri@melmac.ca>
 PKG_LICENSE:=MIT
