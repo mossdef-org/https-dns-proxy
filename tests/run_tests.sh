@@ -489,6 +489,45 @@ force_dns=""
 val="$(uci_get "dhcp" "cfg01" "server")"
 assert_eq "dhcp_backup restore: canary entries removed after canary domains were turned off, user's entry kept" "/use-application-dns.net/" "$val"
 
+printf "\n##\n## 04b: no instances configured\n##\n\n"
+
+rm -f "$__uci_store"/*
+uci_set "https-dns-proxy" "config" ".type" "main"
+config_load "https-dns-proxy"
+has_instances
+assert_rc "has_instances: false with only the main section" 1 $?
+uci_set "https-dns-proxy" "cfg01" ".type" "https-dns-proxy"
+config_load "https-dns-proxy"
+has_instances
+assert_rc "has_instances: true with one instance" 0 $?
+
+# All instances removed on a reload: the restore start_service runs instead
+# of a create puts dnsmasq back to its original servers.
+rm -f "$__uci_store"/*
+uci_set "dhcp" "cfg01" ".type" "dnsmasq"
+uci_set "dhcp" "cfg01" "server" "8.8.8.8"
+dnsmasq_config_update="*"
+force_dns="1"
+canaryDomains="mask.icloud.com"
+dhcp_backup 'create'
+dnsmasq_doh_server "cfg01" 'add' '127.0.0.1' '5053'
+dnsmasq_doh_server "cfg01" 'add' '127.0.0.1' '5054'
+dhcp_backup 'restore'
+force_dns=""
+canaryDomains=""
+val="$(uci_get "dhcp" "cfg01" "server")"
+assert_eq "no instances: dnsmasq servers restored" "8.8.8.8" "$val"
+val="$(uci_get "dhcp" "cfg01" "noresolv")"
+assert_eq "no instances: noresolv restored" "" "$val"
+
+# A fresh start with no instances and no backup changes nothing.
+rm -f "$__uci_store"/*
+uci_set "dhcp" "cfg01" ".type" "dnsmasq"
+uci_set "dhcp" "cfg01" "server" "8.8.8.8"
+dhcp_backup 'restore'
+val="$(uci_get "dhcp" "cfg01" "server")"
+assert_eq "no instances, no backup: dnsmasq servers untouched" "8.8.8.8" "$val"
+
 printf "\n##\n## 05: dhcp_backup with noresolv states\n##\n\n"
 
 # Test: noresolv was not set originally → backup stores -1
