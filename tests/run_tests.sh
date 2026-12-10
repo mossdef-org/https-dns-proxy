@@ -731,6 +731,48 @@ assert_eq "reset does not signal instances" "" "$(cat "$__reset_signal_args")"
 
 unset -f procd_send_signal reload
 
+printf "\n##\n## 9d: service_triggers (interface.update, no guessed WAN, issue adblock-fast#32)\n##\n\n"
+
+# Triggers must use the exact 'interface.update' type (procd prefix-matches
+# 'interface.*', which includes 'interface.down'), and with no WAN found must
+# fall back to a raw trigger instead of registering a literal 'wan'.
+__trig="$TESTDIR/triggers"
+mkdir -p "$TESTDIR/instroot/lib/functions"
+cat > "$TESTDIR/instroot/lib/functions/network.sh" <<'NETSH'
+network_flush_cache() { :; }
+network_find_wan() { eval "$1=\"$__test_wan\""; }
+network_find_wan6() { eval "$1=\"$__test_wan6\""; }
+NETSH
+procd_add_interface_trigger() { printf 'iface %s %s %s\n' "$1" "$2" "$4" >> "$__trig"; }
+procd_add_raw_trigger() { printf 'raw %s %s\n' "$1" "$4" >> "$__trig"; }
+procd_add_config_trigger() { printf 'config %s\n' "$1" >> "$__trig"; }
+__saved_instroot="$IPKG_INSTROOT"; IPKG_INSTROOT="$TESTDIR/instroot"
+
+: > "$__trig"; hdp_boot_flag='true'
+service_triggers >/dev/null 2>&1
+assert_eq "boot: raw interface.update trigger" "raw interface.update reload" "$(cat "$__trig")"
+
+: > "$__trig"; hdp_boot_flag=''; __test_wan='wan1'; __test_wan6=''; procd_trigger_wan6=''
+service_triggers >/dev/null 2>&1
+assert_eq "WAN found: interface.update trigger on it" "iface interface.update wan1 reset
+config config.change" "$(cat "$__trig")"
+
+: > "$__trig"; __test_wan='wan1'; __test_wan6='wan1_6'; procd_trigger_wan6='1'
+service_triggers >/dev/null 2>&1
+assert_eq "WAN and WAN6 found: a trigger on each" "iface interface.update wan1 reset
+iface interface.update wan1_6 reset
+config config.change" "$(cat "$__trig")"
+
+: > "$__trig"; __test_wan=''; __test_wan6=''; procd_trigger_wan6='1'
+service_triggers >/dev/null 2>&1
+assert_eq "no WAN found: raw trigger, no literal wan" "raw interface.update reset
+config config.change" "$(cat "$__trig")"
+
+IPKG_INSTROOT="$__saved_instroot"; hdp_boot_flag=''; procd_trigger_wan6=''
+procd_add_interface_trigger() { :; }
+procd_add_raw_trigger() { :; }
+procd_add_config_trigger() { :; }
+
 printf "\n##\n## 10: notrack_nft (regression: missing nftables.d/ruleset-post dir)\n##\n\n"
 
 # Reset state — ensure parent dir does NOT exist (this is the apk-install
