@@ -54,6 +54,7 @@ force_dns=
 force_dns_port=
 notrack_dns=
 notrack_ports=
+active_doh_servers=
 force_dns_src_interface=
 procd_trigger_wan6=
 global_listen_addr=
@@ -418,6 +419,7 @@ start_service() {
 	local force_dns="$force_dns"
 	local port=5053
 
+	active_doh_servers=
 	[ "$param" = 'on_boot' ] && hdp_boot_flag='true' && return 0
 
 	output "Starting $serviceName instances ${param:+${param} }"
@@ -432,6 +434,7 @@ start_service() {
 	fi
 	config_load "$packageName"
 	config_foreach start_instance "$packageName" "$param"
+	dhcp_backup 'prune'
 	output "\\n"
 	if uci_changes 'dhcp'; then
 		output "Updating dnsmasq config "
@@ -549,7 +552,7 @@ dnsmasq_instance_append_force_dns_port() {
 }
 
 dnsmasq_doh_server() {
-	local cfg="$1" param="$2" address="${3:-127.0.0.1}" port="$4" i
+	local cfg="$1" param="$2" address="${3:-127.0.0.1}" port="$4" i backup server
 	[ "$(uci_get 'dhcp' "$cfg")" = "dnsmasq" ] || return 1
 	case "$param" in
 		add)
@@ -557,6 +560,7 @@ dnsmasq_doh_server() {
 				for i in $canaryDomains; do
 					uci_add_list_if_new 'dhcp' "$cfg" 'server' "/${i}/"
 					uci_add_list_if_new 'dhcp' "$cfg" 'doh_server' "/${i}/"
+					active_doh_servers="$active_doh_servers /${i}/"
 				done
 			fi
 			case $address in
@@ -565,15 +569,42 @@ dnsmasq_doh_server() {
 			esac
 			uci_add_list_if_new 'dhcp' "$cfg" 'server' "${address}#${port}"
 			uci_add_list_if_new 'dhcp' "$cfg" 'doh_server' "${address}#${port}"
+			active_doh_servers="$active_doh_servers ${address}#${port}"
 		;;
 		remove)
 			for i in $(uci_get 'dhcp' "$cfg" 'doh_server'); do
 				uci_remove_list 'dhcp' "$cfg" 'server' "$i"
 				uci_remove_list 'dhcp' "$cfg" 'doh_server' "$i"
 			done
-			for i in $canaryDomains; do
+			# Every known canary, not just the enabled ones, so a canary
+			# domain turned off since it was added is cleaned up too.
+			for i in $canaryDomainsiCloud $canaryDomainsMozilla; do
 				uci_remove_list 'dhcp' "$cfg" 'server' "/${i}/"
 				uci_remove_list 'dhcp' "$cfg" 'doh_server' "/${i}/"
+			done
+		;;
+		prune)
+			# Remove tracked entries the current reload did not add, but keep
+			# the user's own entries (those in the backup) in the server list.
+			backup=" $(uci_get 'dhcp' "$cfg" 'doh_backup_server') "
+			for i in $(uci_get 'dhcp' "$cfg" 'doh_server'); do
+				case " $active_doh_servers " in *" $i "*) continue;; esac
+				case "$backup" in
+					*" $i "*) ;;
+					*) uci_remove_list 'dhcp' "$cfg" 'server' "$i";;
+				esac
+				uci_remove_list 'dhcp' "$cfg" 'doh_server' "$i"
+			done
+			# Canary domains in the server list that doh_server does not track
+			# (added by versions that did not track them) and that the current
+			# reload did not add. Only remove what is there, so an unchanged
+			# list leaves no pending uci change.
+			server=" $(uci_get 'dhcp' "$cfg" 'server') "
+			for i in $canaryDomainsiCloud $canaryDomainsMozilla; do
+				i="/${i}/"
+				case " $active_doh_servers " in *" $i "*) continue;; esac
+				case "$backup" in *" $i "*) continue;; esac
+				case "$server" in *" $i "*) uci_remove_list 'dhcp' "$cfg" 'server' "$i";; esac
 			done
 		;;
 	esac
@@ -605,6 +636,8 @@ dhcp_backup() {
 		fi
 		return 0
 	}
+# shellcheck disable=SC2317,SC2329
+	_dnsmasq_prune_servers() { dnsmasq_doh_server "$1" 'prune'; }
 # shellcheck disable=SC2317
 	_dnsmasq_restore_server_backup() {
 		local cfg="$1" i
@@ -633,6 +666,7 @@ dhcp_backup() {
 	case "$1" in
 		create)  callback='_dnsmasq_create_server_backup';;
 		restore) callback='_dnsmasq_restore_server_backup';;
+		prune)   callback='_dnsmasq_prune_servers';;
 		*) return 0;;
 	esac
 	config_load 'dhcp'
