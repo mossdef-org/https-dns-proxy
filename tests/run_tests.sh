@@ -975,6 +975,13 @@ assert_rc "start_instance does not expand wildcards" 0 $?
 case $- in *f*) false;; esac
 assert_rc "start_instance leaves globbing enabled" 0 $?
 
+# listen_addr also ends up in the dnsmasq config
+__command=''
+config_load "$packageName"
+uci_set "$packageName" 'inj' 'listen_addr' "127.0.0.1${nl}dhcp-script=/tmp/x"
+start_instance 'inj' >/dev/null 2>&1
+assert_rc "start_instance refuses a listen_addr with a line break" 1 $?
+assert_eq "start_instance does not start it" "" "$__command"
 procd_set_param() { :; }
 uci_remove "$packageName" 'inj'
 notrack_ports=''
