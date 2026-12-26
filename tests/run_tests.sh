@@ -962,6 +962,20 @@ PROG_param=""; append_logfile 'inst_inj'
 assert_eq "append_logfile ignores a global logfile elsewhere" "" "$PROG_param"
 global_logfile=''
 
+# the command line is not expanded as a file name pattern
+uci_remove "$packageName" 'inj' 'proxy_server'
+uci_remove "$packageName" 'inj' 'logfile'
+uci_set "$packageName" 'inj' 'listen_port' '5099'
+config_load "$packageName"
+uci_set "$packageName" 'inj' 'proxy_server' "$TESTDIR/conf?g"
+procd_set_param() { [ "$1" = 'command' ] && __command="$*"; }
+start_instance 'inj' >/dev/null 2>&1
+case "$__command" in *"-t $TESTDIR/conf?g"*) true;; *) false;; esac
+assert_rc "start_instance does not expand wildcards" 0 $?
+case $- in *f*) false;; esac
+assert_rc "start_instance leaves globbing enabled" 0 $?
+
+procd_set_param() { :; }
 uci_remove "$packageName" 'inj'
 notrack_ports=''
 
