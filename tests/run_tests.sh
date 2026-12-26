@@ -927,6 +927,44 @@ assert_rc "start_instance refuses a listen_port that is not a port" 1 $?
 assert_eq "start_instance keeps it out of the notrack rules" "" "$notrack_ports"
 uci_remove "$packageName" 'bad_port'
 
+# ── option values cannot add arguments or pick any log file ──
+nl="$(printf '\nx')"; nl="${nl%x}"; tab="$(printf '\t')"
+for v in 'http://a -l /etc/x' "http://a${tab}-l${tab}/etc/x" "http://a${nl}-l${nl}/etc/x"; do
+	uci_set "$packageName" 'inj' 'proxy_server' "$v"
+	PROG_param=""; append_parm 'inj' 'proxy_server' '-t'
+	assert_eq "append_parm ignores a value with whitespace" "" "$PROG_param"
+done
+uci_set "$packageName" 'inj' 'bootstrap_dns' "1.1.1.1${nl}-l${tab}/etc/x"
+PROG_param=""; force_ip_family='auto'; append_boot 'inst_inj' 'bootstrap_dns' '-b' "$(uci_get "$packageName" 'inj' 'bootstrap_dns')"
+assert_eq "append_boot keeps everything in one argument" " -b 1.1.1.1,-l,/etc/x" "$PROG_param"
+
+global_logfile=''
+for v in /var/log/hdp.log /tmp/log/hdp.log /mnt/usb/hdp.log; do
+	uci_set "$packageName" 'inj' 'logfile' "$v"
+	PROG_param=""; append_logfile 'inj'
+	assert_eq "append_logfile allows $v" " -l $v" "$PROG_param"
+done
+for v in /etc/test.log /tmp/test.log /var/log/../../etc/test.log /mnt/ log '/var/log/a -l /etc/x'; do
+	uci_set "$packageName" 'inj' 'logfile' "$v"
+	PROG_param=""; append_logfile 'inj'
+	assert_eq "append_logfile ignores $v" "" "$PROG_param"
+done
+global_logfile='/var/log/global.log'
+PROG_param=""; append_logfile 'inst_inj'
+assert_eq "append_logfile uses the global logfile" " -l /var/log/global.log" "$PROG_param"
+PROG_param=""; append_logfile 'inj'
+assert_eq "append_logfile falls back to the global logfile" " -l /var/log/global.log" "$PROG_param"
+uci_set "$packageName" 'inj' 'logfile' '/mnt/usb/hdp.log'
+PROG_param=""; append_logfile 'inj'
+assert_eq "append_logfile prefers the logfile of the instance" " -l /mnt/usb/hdp.log" "$PROG_param"
+global_logfile='/etc/global.log'
+PROG_param=""; append_logfile 'inst_inj'
+assert_eq "append_logfile ignores a global logfile elsewhere" "" "$PROG_param"
+global_logfile=''
+
+uci_remove "$packageName" 'inj'
+notrack_ports=''
+
 # ── nft binary absent: notrack_nft is a no-op ──
 # Without firewall4/nftables installed, the package should not error;
 # `command -v nft` returns non-zero and notrack_nft returns 0 immediately.
