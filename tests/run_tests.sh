@@ -911,7 +911,21 @@ assert_rc "notrack_nft remove invokes 'nft delete table'" 0 $?
 __nft_rc=1
 notrack_nft remove
 assert_rc "notrack_nft remove succeeds when file and table both absent" 0 $?
+
+# ── nft refuses the rules → fw4 must not find the file ──
+notrack_nft update "abc"
+assert_rc "notrack_nft update returns 1 when nft refuses the rules" 1 $?
+[ ! -f "$NOTRACK_TEST_FILE" ]
+assert_rc "notrack_nft update removes the snippet that nft refuses" 0 $?
 __nft_rc=0
+
+# ── an instance without a valid port is skipped ──
+uci_set "$packageName" 'bad_port' 'listen_port' 'abc'
+notrack_ports=''
+start_instance 'bad_port' >/dev/null 2>&1
+assert_rc "start_instance refuses a listen_port that is not a port" 1 $?
+assert_eq "start_instance keeps it out of the notrack rules" "" "$notrack_ports"
+uci_remove "$packageName" 'bad_port'
 
 # ── nft binary absent: notrack_nft is a no-op ──
 # Without firewall4/nftables installed, the package should not error;
