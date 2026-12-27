@@ -117,7 +117,7 @@ uci_remove_list() {
 	local pkg="$1" sec="$2" opt="$3" val="$4"
 	local f="$(_uci_file "$pkg" "$sec" "$opt")"
 	[ -f "$f" ] || return 0
-	local cur new=""
+	local cur new="" i
 	cur="$(cat "$f")"
 	for i in $cur; do
 		[ "$i" = "$val" ] && continue
@@ -365,6 +365,9 @@ echo "$val" | grep -q "/use-application-dns.net/"
 assert_rc "doh_server add with canary: Mozilla canary in server list" 0 $?
 echo "$val" | grep -q "127.0.0.1#5053"
 assert_rc "doh_server add with canary: DoH server in server list" 0 $?
+val="$(uci_get "dhcp" "cfg02" "doh_server")"
+echo "$val" | grep -q "/mask.icloud.com/"
+assert_rc "doh_server add with canary: iCloud canary tracked in doh_server" 0 $?
 
 # ── add mode: address normalization ──
 
@@ -415,6 +418,111 @@ rm -f "$__uci_store"/*
 uci_set "dhcp" "badcfg" ".type" "other"
 dnsmasq_doh_server "badcfg" "add" "127.0.0.1" "5053"
 assert_rc "doh_server rejects non-dnsmasq section" 1 $?
+
+printf "\n##\n## 03b: stale DoH server pruning\n##\n\n"
+
+rm -f "$__uci_store"/*
+__cfg_package="dhcp"
+uci_set "dhcp" "cfg01" ".type" "dnsmasq"
+uci_set "dhcp" "cfg01" "server" "8.8.8.8 /mask.icloud.com/ 127.0.0.1#5053 127.0.0.1#5054 127.0.0.1#5055"
+uci_set "dhcp" "cfg01" "doh_server" "/mask.icloud.com/ 127.0.0.1#5053 127.0.0.1#5055"
+dnsmasq_config_update="*"
+active_doh_servers=" /mask.icloud.com/ 127.0.0.1#5053"
+
+dhcp_backup 'prune'
+
+val="$(uci_get "dhcp" "cfg01" "server")"
+assert_eq "prune: stale tracked listener removed from server" "8.8.8.8 /mask.icloud.com/ 127.0.0.1#5053 127.0.0.1#5054" "$val"
+val="$(uci_get "dhcp" "cfg01" "doh_server")"
+assert_eq "prune: stale tracked listener removed from doh_server" "/mask.icloud.com/ 127.0.0.1#5053" "$val"
+
+active_doh_servers=" 127.0.0.1#5053"
+dhcp_backup 'prune'
+val="$(uci_get "dhcp" "cfg01" "server")"
+assert_eq "prune: canary no longer added is removed from server" "8.8.8.8 127.0.0.1#5053 127.0.0.1#5054" "$val"
+val="$(uci_get "dhcp" "cfg01" "doh_server")"
+assert_eq "prune: canary no longer added is removed from doh_server" "127.0.0.1#5053" "$val"
+
+rm -f "$__uci_store"/*
+uci_set "dhcp" "cfg01" ".type" "dnsmasq"
+uci_set "dhcp" "cfg01" "server" "127.0.0.1#5053 127.0.0.1#5054"
+uci_set "dhcp" "cfg01" "doh_server" "127.0.0.1#5053 127.0.0.1#5054"
+uci_set "dhcp" "cfg02" ".type" "dnsmasq"
+uci_set "dhcp" "cfg02" "server" "127.0.0.1#5055"
+uci_set "dhcp" "cfg02" "doh_server" "127.0.0.1#5055"
+dnsmasq_config_update="cfg01"
+active_doh_servers="127.0.0.1#5053"
+
+dhcp_backup 'prune'
+
+val="$(uci_get "dhcp" "cfg01" "server")"
+assert_eq "prune: selected named dnsmasq instance is reconciled" "127.0.0.1#5053" "$val"
+val="$(uci_get "dhcp" "cfg02" "server")"
+assert_eq "prune: unselected dnsmasq instance is untouched" "127.0.0.1#5055" "$val"
+
+uci_set "dhcp" "cfg01" "server" "127.0.0.1#5053 127.0.0.1#5054"
+uci_set "dhcp" "cfg01" "doh_server" "127.0.0.1#5053 127.0.0.1#5054"
+dnsmasq_config_update="-"
+dhcp_backup 'prune'
+val="$(uci_get "dhcp" "cfg01" "server")"
+assert_eq "prune: opt-out leaves dnsmasq untouched" "127.0.0.1#5053 127.0.0.1#5054" "$val"
+
+rm -f "$__uci_store"/*
+uci_set "dhcp" "cfg01" ".type" "dnsmasq"
+uci_set "dhcp" "cfg01" "server" "8.8.8.8 127.0.0.1#5053"
+uci_set "dhcp" "cfg01" "doh_server" "127.0.0.1#5053"
+dnsmasq_config_update="*"
+active_doh_servers=""
+dhcp_backup 'prune'
+val="$(uci_get "dhcp" "cfg01" "server")"
+assert_eq "prune: no active instances removes only tracked listeners" "8.8.8.8" "$val"
+
+# The user's own entry that matches a canary domain is tracked on start;
+# turning the canary off must not drop it from the server list on reload.
+rm -f "$__uci_store"/*
+uci_set "dhcp" "cfg01" ".type" "dnsmasq"
+uci_set "dhcp" "cfg01" "server" "/use-application-dns.net/"
+dnsmasq_config_update="*"
+force_dns="1"
+canaryDomains="use-application-dns.net"
+dhcp_backup 'create'
+active_doh_servers=
+dnsmasq_doh_server "cfg01" 'add' '127.0.0.1' '5053'
+canaryDomains=""
+active_doh_servers=
+dnsmasq_doh_server "cfg01" 'add' '127.0.0.1' '5053'
+dhcp_backup 'prune'
+val="$(uci_get "dhcp" "cfg01" "server")"
+assert_eq "prune: user's own canary entry kept in server" "/use-application-dns.net/ 127.0.0.1#5053" "$val"
+val="$(uci_get "dhcp" "cfg01" "doh_server")"
+assert_eq "prune: user's own canary entry no longer tracked" "127.0.0.1#5053" "$val"
+dhcp_backup 'restore'
+val="$(uci_get "dhcp" "cfg01" "server")"
+assert_eq "prune: user's own canary entry restored once on stop" "/use-application-dns.net/" "$val"
+force_dns=""
+
+# Canaries left untracked in the server list (by versions that did not track
+# them in doh_server) are pruned when no longer added, unless the user's.
+rm -f "$__uci_store"/*
+uci_set "dhcp" "cfg01" ".type" "dnsmasq"
+uci_set "dhcp" "cfg01" "server" "/mask.icloud.com/ /mask-h2.icloud.com/ /use-application-dns.net/ 127.0.0.1#5053"
+uci_set "dhcp" "cfg01" "doh_server" "127.0.0.1#5053"
+uci_set "dhcp" "cfg01" "doh_backup_server" "/mask-h2.icloud.com/"
+dnsmasq_config_update="*"
+active_doh_servers=" /use-application-dns.net/ 127.0.0.1#5053"
+dhcp_backup 'prune'
+val="$(uci_get "dhcp" "cfg01" "server")"
+assert_eq "prune: untracked canary removed, active and user's canaries kept" "/mask-h2.icloud.com/ /use-application-dns.net/ 127.0.0.1#5053" "$val"
+
+# remove clears every known canary, including ones turned off since added.
+rm -f "$__uci_store"/*
+uci_set "dhcp" "cfg01" ".type" "dnsmasq"
+uci_set "dhcp" "cfg01" "server" "8.8.8.8 /mask.icloud.com/ /use-application-dns.net/ 127.0.0.1#5053"
+uci_set "dhcp" "cfg01" "doh_server" "127.0.0.1#5053"
+canaryDomains=""
+dnsmasq_doh_server "cfg01" 'remove'
+val="$(uci_get "dhcp" "cfg01" "server")"
+assert_eq "remove: canaries turned off since added are removed" "8.8.8.8" "$val"
 
 printf "\n##\n## 04: dhcp_backup create/restore\n##\n\n"
 
