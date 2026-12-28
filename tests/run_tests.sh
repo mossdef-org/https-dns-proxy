@@ -75,9 +75,36 @@ __uci_store="$TESTDIR/config"
 
 _uci_file() { echo "$__uci_store/${1}__${2}__${3}"; }
 
+# Resolve uci's "@type[index]" section reference to a section name.
+_uci_resolve_section() {
+	local pkg="$1" sec="$2" type index n name f
+	case "$sec" in
+		@*\[*\])
+			type="${sec#@}"
+			index="${type##*\[}"
+			type="${type%\[*}"
+			index="${index%\]}"
+			n=0
+			for f in $(find "$__uci_store" -maxdepth 1 -name "${pkg}__*__.type" 2>/dev/null | sort); do
+				[ -f "$f" ] || continue
+				[ "$(cat "$f")" = "$type" ] || continue
+				if [ "$n" = "$index" ]; then
+					name="${f#$__uci_store/${pkg}__}"
+					echo "${name%%__*}"
+					return 0
+				fi
+				n=$((n + 1))
+			done
+			return 1
+		;;
+	esac
+	echo "$sec"
+}
+
 uci_get() {
 	local pkg="$1" sec="$2" opt="$3" def="$4"
 	local f
+	sec="$(_uci_resolve_section "$pkg" "$sec")" || return 1
 	if [ -z "$opt" ]; then
 		# No option → return section type (OpenWrt convention)
 		f="$(_uci_file "$pkg" "$sec" ".type")"
@@ -105,7 +132,9 @@ uci_set() {
 
 uci_add_list() {
 	local pkg="$1" sec="$2" opt="$3" val="$4"
-	local f="$(_uci_file "$pkg" "$sec" "$opt")"
+	local f
+	sec="$(_uci_resolve_section "$pkg" "$sec")" || return 1
+	f="$(_uci_file "$pkg" "$sec" "$opt")"
 	if [ -s "$f" ]; then
 		printf '%s' "$(cat "$f") $val" > "$f"
 	else
@@ -115,7 +144,9 @@ uci_add_list() {
 
 uci_remove_list() {
 	local pkg="$1" sec="$2" opt="$3" val="$4"
-	local f="$(_uci_file "$pkg" "$sec" "$opt")"
+	local f
+	sec="$(_uci_resolve_section "$pkg" "$sec")" || return 1
+	f="$(_uci_file "$pkg" "$sec" "$opt")"
 	[ -f "$f" ] || return 0
 	local cur new="" i
 	cur="$(cat "$f")"
@@ -128,6 +159,7 @@ uci_remove_list() {
 
 uci_remove() {
 	local pkg="$1" sec="$2" opt="$3"
+	sec="$(_uci_resolve_section "$pkg" "$sec")" || return 1
 	if [ -n "$opt" ]; then
 		rm -f "$(_uci_file "$pkg" "$sec" "$opt")"
 	else
@@ -135,7 +167,9 @@ uci_remove() {
 	fi
 }
 
-uci_commit() { return 0; }
+__uci_commit_log="$TESTDIR/uci_commit.log"
+: > "$__uci_commit_log"
+uci_commit() { printf '%s\n' "$*" >> "$__uci_commit_log"; return 0; }
 
 # config_load / config_get / config_get_bool / config_foreach
 # Simplified mocks that delegate to uci_get
@@ -828,6 +862,269 @@ CONF
 else
 	echo "  SKIP: migration script not found at $MIGRATION_SCRIPT"
 fi
+
+printf "\n##\n## 08b: uci-defaults cleanup of a polluted backup\n##\n\n"
+
+CLEANUP_SCRIPT="./files/etc/uci-defaults/51-https-dns-proxy-clean-backup.sh"
+CLEANUP_ROOT="$TESTDIR/cleanup-root"
+mkdir -p "$CLEANUP_ROOT/etc/rc.d"
+cleanup_enable() { : > "$CLEANUP_ROOT/etc/rc.d/S20https-dns-proxy"; }
+cleanup_disable() { rm -f "$CLEANUP_ROOT/etc/rc.d/S20https-dns-proxy"; }
+cleanup_reset() {
+	rm -f "$__uci_store"/*
+	: > "$__uci_commit_log"
+	cleanup_enable
+	uci_set "https-dns-proxy" "config" ".type" "main"
+	uci_set "https-dns-proxy" "config" "dnsmasq_config_update" '*'
+	__cfg_package="dhcp"
+}
+# hdp_instance <name> [listen_addr] [listen_port]
+hdp_instance() {
+	uci_set "https-dns-proxy" "$1" ".type" "https-dns-proxy"
+	[ -n "$2" ] && uci_set "https-dns-proxy" "$1" "listen_addr" "$2"
+	[ -n "$3" ] && uci_set "https-dns-proxy" "$1" "listen_port" "$3"
+	return 0
+}
+dnsmasq_instance() { uci_set "dhcp" "$1" ".type" "dnsmasq"; }
+# Run the real uci-defaults file with the mock UCI.
+cleanup_run() (
+	IPKG_INSTROOT="$CLEANUP_ROOT"
+	# shellcheck disable=SC1090
+	. "$CLEANUP_SCRIPT"
+)
+cleanup_committed() { grep -q 'dhcp' "$__uci_commit_log" 2>/dev/null; }
+
+# ── The service ran through the upgrade, the backup is polluted ──
+
+cleanup_reset
+hdp_instance cfg01 '' 5053
+hdp_instance cfg02 '' 5054
+dnsmasq_instance dns0
+uci_set "dhcp" "dns0" "server" '/mask.icloud.com/ /mask-h2.icloud.com/ /use-application-dns.net/ 127.0.0.1#5053 127.0.0.1#5054'
+uci_set "dhcp" "dns0" "doh_server" '/mask.icloud.com/ /mask-h2.icloud.com/ /use-application-dns.net/ 127.0.0.1#5053 127.0.0.1#5054'
+uci_set "dhcp" "dns0" "doh_backup_server" '/mask.icloud.com/ /mask-h2.icloud.com/ /use-application-dns.net/ 127.0.0.1#5053 127.0.0.1#5054'
+
+cleanup_run
+assert_rc "cleanup backup: returns 0" 0 $?
+assert_eq "cleanup backup: polluted backup becomes empty" "" "$(uci_get "dhcp" "dns0" "doh_backup_server")"
+[ -f "$(_uci_file "dhcp" "dns0" "doh_backup_server")" ]
+assert_rc "cleanup backup: the empty backup option is kept" 0 $?
+assert_eq "cleanup backup: server is left to the service" '/mask.icloud.com/ /mask-h2.icloud.com/ /use-application-dns.net/ 127.0.0.1#5053 127.0.0.1#5054' "$(uci_get "dhcp" "dns0" "server")"
+cleanup_committed
+assert_rc "cleanup backup: commits dhcp when it changes it" 0 $?
+
+# ── Harmless to repeat: a second run writes nothing ──
+
+: > "$__uci_commit_log"
+cleanup_run
+assert_rc "cleanup repeat: returns 0" 0 $?
+assert_eq "cleanup repeat: backup stays empty" "" "$(uci_get "dhcp" "dns0" "doh_backup_server")"
+cleanup_committed
+assert_rc "cleanup repeat: no commit" 1 $?
+
+# ── A clean backup with the user's own canary stays ──
+
+cleanup_reset
+hdp_instance cfg01 '' 5053
+dnsmasq_instance dns0
+uci_set "dhcp" "dns0" "server" '/use-application-dns.net/ 127.0.0.1#5053'
+uci_set "dhcp" "dns0" "doh_backup_server" '/use-application-dns.net/'
+cleanup_run
+assert_rc "cleanup clean backup: returns 0" 0 $?
+assert_eq "cleanup clean backup: user's canary stays" '/use-application-dns.net/' "$(uci_get "dhcp" "dns0" "doh_backup_server")"
+assert_eq "cleanup clean backup: server is untouched" '/use-application-dns.net/ 127.0.0.1#5053' "$(uci_get "dhcp" "dns0" "server")"
+cleanup_committed
+assert_rc "cleanup clean backup: no commit" 1 $?
+
+# ── The user's own entries stay when the backup is polluted ──
+
+cleanup_reset
+hdp_instance cfg01 '' 5053
+hdp_instance cfg02 '' 5054
+dnsmasq_instance dns0
+uci_set "dhcp" "dns0" "doh_server" '/mask.icloud.com/ 127.0.0.1#5053 127.0.0.1#5054 /use-application-dns.net/'
+uci_set "dhcp" "dns0" "doh_backup_server" '/mask.icloud.com/ /lan.example/192.0.2.5 127.0.0.1#5053 127.0.0.1#5353 /use-application-dns.net/ 9.9.9.9 127.0.0.1#5054'
+cleanup_run
+assert_rc "cleanup user entries: returns 0" 0 $?
+assert_eq "cleanup user entries: only the service's entries go" '/lan.example/192.0.2.5 127.0.0.1#5353 9.9.9.9' "$(uci_get "dhcp" "dns0" "doh_backup_server")"
+
+# ── A listener neither tracked nor configured stays ──
+
+cleanup_reset
+hdp_instance cfg01 '' 5053
+hdp_instance cfg02 '' 5054
+dnsmasq_instance dns0
+uci_set "dhcp" "dns0" "doh_server" '127.0.0.1#5053 127.0.0.1#5054'
+uci_set "dhcp" "dns0" "doh_backup_server" '/mask.icloud.com/ 127.0.0.1#5053 127.0.0.1#5054 127.0.0.1#5055'
+cleanup_run
+assert_rc "cleanup unknown listener: returns 0" 0 $?
+assert_eq "cleanup unknown listener: 127.0.0.1#5055 stays" '127.0.0.1#5055' "$(uci_get "dhcp" "dns0" "doh_backup_server")"
+
+# ── A tracked listener of a deleted instance goes, an unknown one stays ──
+
+cleanup_reset
+hdp_instance cfg01 '' 5053
+dnsmasq_instance dns0
+uci_set "dhcp" "dns0" "doh_server" '127.0.0.1#5053 127.0.0.1#5055'
+uci_set "dhcp" "dns0" "doh_backup_server" '127.0.0.1#5053 127.0.0.1#5055 127.0.0.1#5056'
+cleanup_run
+assert_eq "cleanup tracked listener: tracked 5055 goes, untracked 5056 stays" '127.0.0.1#5056' "$(uci_get "dhcp" "dns0" "doh_backup_server")"
+
+# ── Address mapping and the port counter ──
+
+cleanup_reset
+hdp_instance cfg01 '0.0.0.0' 5053
+hdp_instance cfg02 '::' ''
+hdp_instance cfg03 '' ''
+dnsmasq_instance dns0
+uci_set "dhcp" "dns0" "doh_server" ''
+uci_set "dhcp" "dns0" "doh_backup_server" '/mask.icloud.com/ 127.0.0.1#5053 ::1#5054 127.0.0.1#5055 127.0.0.1#5056'
+cleanup_run
+assert_rc "cleanup addresses: returns 0" 0 $?
+assert_eq "cleanup addresses: 0.0.0.0, :: and the counter are recognized" '127.0.0.1#5056' "$(uci_get "dhcp" "dns0" "doh_backup_server")"
+
+# ── dnsmasq_config_update selects the instances ──
+
+cleanup_two_instances() {
+	cleanup_reset
+	hdp_instance cfg01 '' 5053
+	dnsmasq_instance d0
+	dnsmasq_instance d1
+	uci_set "dhcp" "d0" "doh_server" '127.0.0.1#5053'
+	uci_set "dhcp" "d1" "doh_server" '127.0.0.1#5053'
+	uci_set "dhcp" "d0" "doh_backup_server" '/mask.icloud.com/ 127.0.0.1#5053'
+	uci_set "dhcp" "d1" "doh_backup_server" '/mask.icloud.com/ 127.0.0.1#5053'
+}
+
+cleanup_two_instances
+uci_set "https-dns-proxy" "config" "dnsmasq_config_update" '1'
+cleanup_run
+assert_eq "cleanup index: only @dnsmasq[1] is cleaned" '/mask.icloud.com/ 127.0.0.1#5053' "$(uci_get "dhcp" "d0" "doh_backup_server")"
+assert_eq "cleanup index: selected instance's backup is emptied" "" "$(uci_get "dhcp" "d1" "doh_backup_server")"
+
+cleanup_two_instances
+uci_set "https-dns-proxy" "config" "dnsmasq_config_update" 'd0'
+cleanup_run
+assert_eq "cleanup name: selected name is cleaned" "" "$(uci_get "dhcp" "d0" "doh_backup_server")"
+assert_eq "cleanup name: the other instance is untouched" '/mask.icloud.com/ 127.0.0.1#5053' "$(uci_get "dhcp" "d1" "doh_backup_server")"
+
+cleanup_two_instances
+uci_set "https-dns-proxy" "config" "dnsmasq_config_update" '*'
+cleanup_run
+assert_eq "cleanup wildcard: both instances are cleaned" "" "$(uci_get "dhcp" "d0" "doh_backup_server")"
+assert_eq "cleanup wildcard: the second instance is cleaned too" "" "$(uci_get "dhcp" "d1" "doh_backup_server")"
+
+cleanup_two_instances
+uci_set "https-dns-proxy" "config" "dnsmasq_config_update" '-'
+uci_set "dhcp" "d0" "server" '127.0.0.1#5053'
+cleanup_run
+assert_rc "cleanup disabled updates: returns 0" 0 $?
+assert_eq "cleanup -: the user's own 127.0.0.1#5053 stays" '127.0.0.1#5053' "$(uci_get "dhcp" "d0" "server")"
+assert_eq "cleanup -: backup is untouched" '/mask.icloud.com/ 127.0.0.1#5053' "$(uci_get "dhcp" "d0" "doh_backup_server")"
+cleanup_committed
+assert_rc "cleanup -: no commit" 1 $?
+
+cleanup_two_instances
+uci_set "https-dns-proxy" "config" "dnsmasq_config_update" ''
+cleanup_run
+assert_eq "cleanup empty option: backup is untouched" '/mask.icloud.com/ 127.0.0.1#5053' "$(uci_get "dhcp" "d0" "doh_backup_server")"
+cleanup_committed
+assert_rc "cleanup empty option: no commit" 1 $?
+
+# ── The old script stopped first: server holds the entries ──
+
+cleanup_reset
+hdp_instance cfg01 '' 5053
+dnsmasq_instance dns0
+uci_set "dhcp" "dns0" "server" '/mask.icloud.com/ /lan.example/192.0.2.5 127.0.0.1#5053 127.0.0.1#5353 /use-application-dns.net/ 9.9.9.9'
+cleanup_run
+assert_rc "cleanup server: returns 0" 0 $?
+assert_eq "cleanup server: service entries go, the user's stay" '/lan.example/192.0.2.5 127.0.0.1#5353 9.9.9.9' "$(uci_get "dhcp" "dns0" "server")"
+cleanup_committed
+assert_rc "cleanup server: commits dhcp when it changes it" 0 $?
+
+# ── The same with the service disabled: nothing changes ──
+
+cleanup_reset
+cleanup_disable
+hdp_instance cfg01 '' 5053
+dnsmasq_instance dns0
+uci_set "dhcp" "dns0" "server" '127.0.0.1#5053'
+cleanup_run
+assert_rc "cleanup disabled: returns 0" 0 $?
+assert_eq "cleanup disabled: the user's resolver stays" '127.0.0.1#5053' "$(uci_get "dhcp" "dns0" "server")"
+cleanup_committed
+assert_rc "cleanup disabled: no commit" 1 $?
+
+# ── Fresh installation: no backup, no server, nothing to do ──
+
+cleanup_reset
+hdp_instance cfg01 '' 5053
+dnsmasq_instance dns0
+cleanup_run
+assert_rc "cleanup fresh install: returns 0" 0 $?
+assert_eq "cleanup fresh install: no server option" "" "$(uci_get "dhcp" "dns0" "server")"
+[ ! -f "$(_uci_file "dhcp" "dns0" "doh_backup_server")" ]
+assert_rc "cleanup fresh install: no backup option is created" 0 $?
+cleanup_committed
+assert_rc "cleanup fresh install: no commit" 1 $?
+
+# ── The same, selected by index and by name ──
+
+cleanup_two_servers() {
+	cleanup_reset
+	hdp_instance cfg01 '' 5053
+	dnsmasq_instance d0
+	dnsmasq_instance d1
+	uci_set "dhcp" "d0" "doh_server" '127.0.0.1#5053'
+	uci_set "dhcp" "d1" "doh_server" '127.0.0.1#5053'
+	uci_set "dhcp" "d0" "server" '/mask.icloud.com/ 127.0.0.1#5053'
+	uci_set "dhcp" "d1" "server" '/mask.icloud.com/ 127.0.0.1#5053'
+}
+
+cleanup_two_servers
+uci_set "https-dns-proxy" "config" "dnsmasq_config_update" '1'
+cleanup_run
+assert_eq "cleanup server, index: unselected instance is untouched" '/mask.icloud.com/ 127.0.0.1#5053' "$(uci_get "dhcp" "d0" "server")"
+assert_eq "cleanup server, index: selected instance is cleaned" "" "$(uci_get "dhcp" "d1" "server")"
+
+cleanup_two_servers
+uci_set "https-dns-proxy" "config" "dnsmasq_config_update" 'd0'
+cleanup_run
+assert_eq "cleanup server, name: selected name is cleaned" "" "$(uci_get "dhcp" "d0" "server")"
+assert_eq "cleanup server, name: the other instance is untouched" '/mask.icloud.com/ 127.0.0.1#5053' "$(uci_get "dhcp" "d1" "server")"
+
+# ── Flow: polluted backup, the cleanup if present, then create, add, prune, restore ──
+
+rm -f "$__uci_store"/*
+cleanup_enable
+uci_set "https-dns-proxy" "config" ".type" "main"
+uci_set "https-dns-proxy" "config" "dnsmasq_config_update" '*'
+uci_set "https-dns-proxy" "config" "force_dns" '1'
+uci_set "https-dns-proxy" "config" "canary_domains_icloud" '1'
+uci_set "https-dns-proxy" "config" "canary_domains_mozilla" '1'
+uci_set "https-dns-proxy" "config" "listen_addr" '127.0.0.1'
+hdp_instance cfg01 '' 5053
+hdp_instance cfg02 '' 5054
+dnsmasq_instance dns0
+uci_set "dhcp" "dns0" "noresolv" '1'
+uci_set "dhcp" "dns0" "doh_backup_noresolv" '-1'
+uci_set "dhcp" "dns0" "server" '/mask.icloud.com/ /mask-h2.icloud.com/ /use-application-dns.net/ 127.0.0.1#5053 127.0.0.1#5054 /lan.example/192.0.2.5 127.0.0.1#5353 9.9.9.9'
+uci_set "dhcp" "dns0" "doh_server" '127.0.0.1#5053 127.0.0.1#5054'
+uci_set "dhcp" "dns0" "doh_backup_server" '/mask.icloud.com/ /mask-h2.icloud.com/ /use-application-dns.net/ 127.0.0.1#5053 127.0.0.1#5054'
+
+if [ -f "$CLEANUP_SCRIPT" ]; then
+	cleanup_run
+fi
+canaryDomains=''
+active_doh_servers=''
+load_package_config
+dhcp_backup 'create'
+dnsmasq_doh_server '@dnsmasq[0]' 'add' '127.0.0.1' '5053'
+dhcp_backup 'prune'
+dhcp_backup 'restore'
+assert_eq "flow: after the cleanup, create/add/prune/restore leave only the user's entries in server" '/lan.example/192.0.2.5 127.0.0.1#5353 9.9.9.9' "$(uci_get "dhcp" "dns0" "server")"
+canaryDomains=''
 
 printf "\n##\n## 09: load_package_config defaults\n##\n\n"
 
